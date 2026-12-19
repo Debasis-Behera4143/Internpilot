@@ -19,11 +19,11 @@ services:
       - key: JWT_SECRET_KEY
         generateValue: true
       - key: ADMIN_EMAIL
-        value: admin@example.com
+        sync: false
       - key: ADMIN_PASSWORD
         sync: false
       - key: AUTO_INGEST_ON_STARTUP
-        value: "False"
-      - key: ENABLE_SAMPLE_FALLBACK
         value: "True"
+      - key: ENABLE_SAMPLE_FALLBACK
+        value: "False"
 
