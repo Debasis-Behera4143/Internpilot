@@ -662,6 +662,16 @@ def get_admin_verification_queue(
     return {"status": "success", "data": queue_data}
 
 
+def _publication_response(opportunity: Opportunity) -> dict:
+    if opportunity.verification_status == "VERIFIED" and opportunity.approval_status == "approved":
+        status = "success"
+        message = "Opportunity verified and published."
+    else:
+        status = "held"
+        message = opportunity.verification_notes or "Opportunity did not pass the publication checks."
+    return {"status": status, "message": message, "opportunity": opportunity.to_dict()}
+
+
 @router.post("/verify/{opp_id}")
 def verify_opportunity_endpoint(
     opp_id: str,
@@ -679,7 +689,7 @@ def verify_opportunity_endpoint(
     )
     if not result:
         return {"status": "error", "message": f"Opportunity {opp_id} not found."}
-    return {"status": "success", "message": "Opportunity marked as VERIFIED.", "opportunity": result.to_dict()}
+    return _publication_response(result)
 
 
 @router.post("/reject/{opp_id}")
@@ -864,7 +874,7 @@ def approve_single_opportunity_endpoint(
     opp = verification_service.approve_opportunity(db=db, opp_id=opp_id, admin_user=admin_user.email)
     if not opp:
         return {"status": "error", "message": f"Opportunity {opp_id} not found."}
-    return {"status": "success", "message": "Opportunity approved successfully.", "opportunity": opp.to_dict()}
+    return _publication_response(opp)
 
 
 @router.post("/opportunities/{opp_id}/reject")
@@ -892,7 +902,7 @@ def verify_single_opportunity_endpoint(
     opp = verification_service.verify_opportunity(db=db, opp_id=opp_id, admin_user=admin_user.email, method=req.method or "ADMIN_MANUAL_REVIEW", notes=req.notes)
     if not opp:
         return {"status": "error", "message": f"Opportunity {opp_id} not found."}
-    return {"status": "success", "message": "Opportunity marked as VERIFIED.", "opportunity": opp.to_dict()}
+    return _publication_response(opp)
 
 
 @router.post("/opportunities/{opp_id}/needs-review")

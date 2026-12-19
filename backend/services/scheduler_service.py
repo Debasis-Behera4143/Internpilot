@@ -24,7 +24,7 @@ _run_history: list = []
 
 async def _execute_ingestion_job() -> Optional[Dict[str, Any]]:
     """Execute ingestion pipeline in a thread pool without blocking event loop."""
-    global _last_run_time, _last_run_result, _is_running_ingestion
+    global _last_run_time, _last_run_result, _last_error, _is_running_ingestion
     if _is_running_ingestion:
         logger.info("Ingestion job already in progress, skipping overlapping run.")
         return None
@@ -39,6 +39,9 @@ async def _execute_ingestion_job() -> Optional[Dict[str, Any]]:
         now_iso = datetime.now(timezone.utc).isoformat()
         _last_run_time = now_iso
         _last_run_result = report
+        errors = report.get("errors", {})
+        if errors:
+            _last_error = "Some job sources could not be updated."
 
         saved = report.get("saved", 0)
         verified = report.get("verified", 0)
@@ -51,7 +54,7 @@ async def _execute_ingestion_job() -> Optional[Dict[str, Any]]:
         # Keep ring buffer of last 20 runs
         _run_history.insert(0, {
             "timestamp": now_iso,
-            "status": "success",
+            "status": "partial" if errors else "success",
             "found": found,
             "saved": saved,
             "verified": verified,
@@ -98,7 +101,9 @@ async def _scheduler_loop():
             logger.warning(f"Initial startup ingestion notice: {e}")
 
     # 2. Periodic loop
-    interval_seconds = max(60, settings.AUTO_INGEST_INTERVAL_MINUTES * 60)
+    if settings.AUTO_INGEST_INTERVAL_MINUTES <= 0:
+        return
+    interval_seconds = settings.AUTO_INGEST_INTERVAL_MINUTES * 60
     while True:
         try:
             await asyncio.sleep(interval_seconds)
@@ -132,7 +137,11 @@ def stop_background_scheduler():
 
 def get_scheduler_status() -> Dict[str, Any]:
     """Return current status and metrics of the background ingestion scheduler."""
-    is_active = _scheduler_task is not None and not _scheduler_task.done()
+    is_active = (
+        settings.AUTO_INGEST_INTERVAL_MINUTES > 0
+        and _scheduler_task is not None
+        and not _scheduler_task.done()
+    )
     return {
         "active": is_active,
         "is_ingesting": _is_running_ingestion,

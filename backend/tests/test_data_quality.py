@@ -2,12 +2,14 @@
 
 from fastapi.testclient import TestClient
 from backend.api.app import app
+from backend.database.seed_demo import seed_demo_database
 
 client = TestClient(app)
 
 
 def test_opportunity_stats_endpoint_structure():
     """Verify GET /api/opportunities/stats returns complete metrics."""
+    seed_demo_database(force_refresh=False)
     res = client.get("/api/opportunities/stats")
     assert res.status_code == 200
     stats = res.json()

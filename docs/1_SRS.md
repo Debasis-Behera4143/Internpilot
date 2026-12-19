@@ -197,6 +197,6 @@ Existing job portals (LinkedIn, Internshala, Indeed) suffer from several critica
 ---
 
 ## 6. Verification & Acceptance Criteria
-- **Unit & Integration Test Coverage**: The project must pass 100% of the 115+ automated test cases covering normalization, deduplication, AI matching, resume parsing, and API endpoints.
+- **Unit & Integration Test Coverage**: The project must pass 100% of the 333 automated test cases covering normalization, deduplication, AI matching, resume parsing, and API endpoints.
 - **Offline Health Check**: Execution of `python main.py --health` must output `OVERALL SYSTEM STATUS: HEALTHY` with zero external network connectivity.
-- **One-Click Launch**: Double-clicking `run.bat` on a clean Windows machine with Python 3.10+ must successfully configure the environment and launch the browser dashboard.
+- **One-Click Launch**: Double-clicking `run/run.bat` on a clean Windows machine with Python 3.10+ must successfully configure the environment and launch the browser dashboard.

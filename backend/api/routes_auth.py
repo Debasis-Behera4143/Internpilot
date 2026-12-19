@@ -1,8 +1,9 @@
 """Authentication routes: registration, login, logout, and current user info with security auditing and brute-force protection."""
 
+import hashlib
 import uuid
-from datetime import datetime, timezone
-from fastapi import APIRouter, Depends, HTTPException, Request, Response, status, Body
+from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Request, Response, status
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from backend.database.db import get_db, UserDB, StudentDB
@@ -11,11 +12,14 @@ from backend.models.user import (
     UserLoginRequest,
     GoogleLoginRequest,
     ForgotPasswordRequest,
+    ResetPasswordRequest,
+    EmailRequest,
     UserResponse,
     TokenResponse,
     UserRole,
 )
 from backend.utils.security import (
+    ACCESS_TOKEN_EXPIRE_MINUTES,
     hash_password,
     verify_password,
     create_access_token,
@@ -24,15 +28,26 @@ from backend.utils.security import (
     record_failed_login,
     reset_failed_logins,
 )
-from backend.api.deps import get_current_user, get_token_from_request, get_current_user_optional
+from backend.api.deps import SESSION_COOKIE, get_current_user, get_token_from_request, get_current_user_optional
 from backend.services.audit_service import log_audit_event
+from backend.services.password_reset_service import deliver_recovery_email, recovery_available, request_password_reset, reset_password
 from backend.utils.config import Settings as settings
 
 router = APIRouter(prefix="/api/auth", tags=["Authentication"])
+_DUMMY_PASSWORD_HASH = hash_password(uuid.uuid4().hex)
+
+
+def _set_session_cookie(response: Response, token: str) -> None:
+    response.set_cookie(
+        SESSION_COOKIE, token, max_age=ACCESS_TOKEN_EXPIRE_MINUTES * 60,
+        httponly=True, secure=settings.APP_ENV not in {"development", "testing"},
+        samesite="lax", path="/",
+    )
+    response.headers["Cache-Control"] = "no-store"
 
 
 @router.post("/register", response_model=TokenResponse, status_code=status.HTTP_201_CREATED)
-def register_student(req: UserRegisterRequest, request: Request, db: Session = Depends(get_db)):
+def register_student(req: UserRegisterRequest, request: Request, response: Response, db: Session = Depends(get_db)):
     """Register a new student account, create their student profile, and issue JWT."""
     client_ip = request.client.host if request.client else "127.0.0.1"
 
@@ -43,6 +58,8 @@ def register_student(req: UserRegisterRequest, request: Request, db: Session = D
         )
 
     clean_email = req.email.strip().lower()
+    if clean_email == (settings.ADMIN_EMAIL or "").strip().lower():
+        raise HTTPException(status_code=400, detail="Email address is unavailable")
     existing_user = db.query(UserDB).filter(UserDB.email == clean_email).first()
     if existing_user:
         raise HTTPException(
@@ -78,7 +95,11 @@ def register_student(req: UserRegisterRequest, request: Request, db: Session = D
         certifications="[]",
     )
     db.add(student_profile)
-    db.commit()
+    try:
+        db.commit()
+    except IntegrityError:
+        db.rollback()
+        raise HTTPException(status_code=400, detail="Email address is unavailable") from None
     db.refresh(new_user)
 
     log_audit_event(
@@ -94,8 +115,10 @@ def register_student(req: UserRegisterRequest, request: Request, db: Session = D
         "sub": new_user.id,
         "email": new_user.email,
         "role": new_user.role,
+        "ver": new_user.session_version,
     })
 
+    _set_session_cookie(response, token)
     return TokenResponse(
         access_token=token,
         token_type="bearer",
@@ -115,11 +138,10 @@ def register_student(req: UserRegisterRequest, request: Request, db: Session = D
 
 
 @router.post("/login", response_model=TokenResponse)
-def login_user(req: UserLoginRequest, request: Request, db: Session = Depends(get_db)):
+def login_user(req: UserLoginRequest, request: Request, response: Response, db: Session = Depends(get_db)):
     """Authenticate user with email/password and issue JWT with brute force protection."""
     client_ip = request.client.host if request.client else "127.0.0.1"
     clean_email = req.email.strip().lower()
-    clean_pwd = req.password.strip()
 
     # 1. Check brute-force lockout on both email and IP
     is_locked_email, remaining_email = check_login_lockout(clean_email)
@@ -143,36 +165,12 @@ def login_user(req: UserLoginRequest, request: Request, db: Session = Depends(ge
 
     user = db.query(UserDB).filter(UserDB.email == clean_email).first()
 
-    # Check against primary administrator environment or default configuration
-    configured_admin_email = (settings.ADMIN_EMAIL or "admin@careerhub.local").lower().strip()
-    configured_admin_pass = settings.ADMIN_PASSWORD or "CareerHubAdmin2026!"
-    is_env_admin_match = (
-        clean_email == configured_admin_email and 
-        (req.password == configured_admin_pass or clean_pwd == configured_admin_pass)
-    )
-
-    is_valid = False
-    if is_env_admin_match:
-        is_valid = True
-        # If user record doesn't exist yet in database or needs sync
-        if not user:
-            user = UserDB(
-                id="default_admin",
-                email=clean_email,
-                password_hash=hash_password(configured_admin_pass),
-                role=UserRole.ADMIN.value,
-                is_active=True,
-                auth_provider="local",
-                is_onboarded=True
-            )
-            db.add(user)
-            db.commit()
-            db.refresh(user)
-        elif user.role != UserRole.ADMIN.value:
-            user.role = UserRole.ADMIN.value
-            db.commit()
-    elif user:
-        is_valid = verify_password(req.password, user.password_hash) or verify_password(clean_pwd, user.password_hash)
+    is_valid = verify_password(req.password, user.password_hash if user else _DUMMY_PASSWORD_HASH)
+    if settings.APP_ENV not in {"development", "testing"} and user:
+        uses_demo_admin = user.role == UserRole.ADMIN.value and req.password == "CareerHubAdmin2026!"
+        uses_demo_student = user.id == "default_student" and req.password == "DefaultStudentPass123!"
+        if uses_demo_admin or uses_demo_student:
+            is_valid = False
 
     if not user or not is_valid:
         # Record failed attempt
@@ -215,6 +213,7 @@ def login_user(req: UserLoginRequest, request: Request, db: Session = Depends(ge
         "sub": user.id,
         "email": user.email,
         "role": user.role,
+        "ver": user.session_version,
     })
 
     event_type = "ADMIN_LOGIN" if user.role == UserRole.ADMIN.value else "STUDENT_LOGIN"
@@ -228,6 +227,7 @@ def login_user(req: UserLoginRequest, request: Request, db: Session = Depends(ge
 
     redirect_url = "/admin" if user.role == UserRole.ADMIN.value else "/"
 
+    _set_session_cookie(response, token)
     return TokenResponse(
         access_token=token,
         token_type="bearer",
@@ -247,15 +247,14 @@ def login_user(req: UserLoginRequest, request: Request, db: Session = Depends(ge
 
 
 @router.post("/logout")
-def logout_user(request: Request, db: Session = Depends(get_db)):
+def logout_user(request: Request, response: Response, db: Session = Depends(get_db)):
     """Logout endpoint that invalidates the caller's JWT token on the server."""
     token = get_token_from_request(request)
     client_ip = request.client.host if request.client else "127.0.0.1"
 
-    if token:
-        revoke_token(token)
-
     current_user = get_current_user_optional(request, db=db)
+    if current_user and token and not revoke_token(token):
+        raise HTTPException(status_code=503, detail="Could not end this session. Please try again.")
     actor_email = current_user.email if current_user else "anonymous"
 
     log_audit_event(
@@ -265,12 +264,15 @@ def logout_user(request: Request, db: Session = Depends(get_db)):
         ip_address=client_ip
     )
 
-    return {"status": "success", "message": "Successfully logged out and token invalidated"}
+    response.delete_cookie(SESSION_COOKIE, path="/")
+    response.headers["Cache-Control"] = "no-store"
+    return {"status": "success", "message": "Signed out"}
 
 
 @router.get("/me", response_model=UserResponse)
-def get_me(current_user: UserDB = Depends(get_current_user), db: Session = Depends(get_db)):
+def get_me(response: Response, current_user: UserDB = Depends(get_current_user), db: Session = Depends(get_db)):
     """Return the profile information for the authenticated user."""
+    response.headers["Cache-Control"] = "no-store"
     name = None
     if current_user.role == UserRole.STUDENT.value:
         student = db.query(StudentDB).filter(StudentDB.id == current_user.id).first()
@@ -291,220 +293,102 @@ def get_me(current_user: UserDB = Depends(get_current_user), db: Session = Depen
     )
 
 
-@router.post("/forgot-password")
-def forgot_password(req: ForgotPasswordRequest, request: Request, db: Session = Depends(get_db)):
-    """Forgot password flow strictly for local email/password users.
-    Google OAuth users are informed that their password is managed by Google.
-    """
-    client_ip = request.client.host if request.client else "127.0.0.1"
-    clean_email = req.email.strip().lower()
+@router.get("/password-recovery/config")
+def recovery_config():
+    return {"available": recovery_available()}
 
-    user = db.query(UserDB).filter(UserDB.email == clean_email).first()
-    if not user:
-        # Prevent account enumeration: return standard positive notice
-        return {
-            "status": "success",
-            "message": "If an email/password account exists for this address, password reset instructions have been dispatched.",
-            "auth_provider": "local"
-        }
 
-    if user.auth_provider == "google":
-        return {
-            "status": "info",
-            "message": "Your account uses Google Sign-In and has no InternPilot password. Please manage your login or recovery through Google.",
-            "auth_provider": "google"
-        }
+@router.post("/forgot-password", status_code=202)
+def forgot_password(req: ForgotPasswordRequest, response: Response, background: BackgroundTasks, db: Session = Depends(get_db)):
+    """Return the same response for every account lookup."""
+    if not recovery_available():
+        raise HTTPException(status_code=503, detail="Email password recovery is currently unavailable.")
+    delivery = request_password_reset(db, req.email)
+    if delivery:
+        background.add_task(deliver_recovery_email, *delivery)
+    response.headers["Cache-Control"] = "no-store"
+    return {"message": "If this address can receive a recovery link, check its inbox."}
 
-    log_audit_event(
-        db=db,
-        event_type="PASSWORD_RESET_REQUESTED",
-        actor=clean_email,
-        target=user.id,
-        ip_address=client_ip
-    )
 
-    return {
-        "status": "success",
-        "message": "Password reset instructions have been dispatched to your email address.",
-        "auth_provider": "local"
-    }
+@router.post("/reset-password", status_code=204)
+def complete_password_reset(req: ResetPasswordRequest, response: Response, db: Session = Depends(get_db)):
+    if req.password != req.confirm_password:
+        raise HTTPException(status_code=422, detail="Passwords do not match.")
+    if not reset_password(db, req.token, req.password):
+        raise HTTPException(status_code=400, detail="This recovery link is invalid or has expired.")
+    response.delete_cookie(SESSION_COOKIE, path="/")
+    response.headers["Cache-Control"] = "no-store"
+
+
+@router.get("/google/config")
+def google_config():
+    return {"client_id": settings.GOOGLE_CLIENT_ID}
 
 
 def _verify_google_token(credential: str) -> dict:
-    """Validate Google OIDC ID token securely using google.oauth2.id_token.
-    Falls back to Google tokeninfo endpoint if google-auth library raises or client_id is optional.
-    """
-    client_id = settings.GOOGLE_CLIENT_ID
-    
-    # Method 1: Google OAuth2 official library
-    try:
-        from google.oauth2 import id_token
-        from google.auth.transport import requests as google_requests
-        req = google_requests.Request()
-        id_info = id_token.verify_oauth2_token(credential, req, client_id)
-        if id_info.get("iss") not in ["accounts.google.com", "https://accounts.google.com"]:
-            raise ValueError("Invalid Google token issuer")
-        return id_info
-    except Exception as e:
-        logger.debug(f"google.oauth2.id_token verification error: {e}. Trying Google tokeninfo API...")
+    if not settings.GOOGLE_CLIENT_ID:
+        raise HTTPException(status_code=503, detail="Google sign-in is currently unavailable.")
 
-    # Method 2: Google OIDC TokenInfo API verification
-    try:
-        import urllib.request
-        import urllib.parse
-        encoded = urllib.parse.quote(credential)
-        url = f"https://oauth2.googleapis.com/tokeninfo?id_token={encoded}"
-        req = urllib.request.Request(url, headers={"User-Agent": "InternPilot-Auth/1.0"})
-        with urllib.request.urlopen(req, timeout=5) as resp:
-            data = json.loads(resp.read().decode("utf-8"))
-            if "email" in data:
-                if client_id and data.get("aud") != client_id:
-                    raise ValueError("Audience mismatch on Google token")
-                return data
-    except Exception as e:
-        logger.warning(f"Google tokeninfo API validation failed: {e}")
-        raise HTTPException(
-            status_code=status.HTTP_401_UNAUTHORIZED,
-            detail=f"Google token validation failed: {e}"
-        )
+    from google.auth.exceptions import GoogleAuthError
+    from google.auth.transport.requests import Request as GoogleRequest
+    from google.oauth2 import id_token
 
-    raise HTTPException(
-        status_code=status.HTTP_401_UNAUTHORIZED,
-        detail="Unable to verify Google credential"
-    )
+    try:
+        return id_token.verify_oauth2_token(credential, GoogleRequest(), settings.GOOGLE_CLIENT_ID)
+    except (GoogleAuthError, ValueError):
+        raise HTTPException(status_code=401, detail="Google could not verify this sign-in.") from None
 
 
 @router.post("/google", response_model=TokenResponse)
-def google_auth(req: GoogleLoginRequest, request: Request, db: Session = Depends(get_db)):
-    """Authenticate or register user via Google Sign-In with server-side validation,
-    account linking, and first-time user detection.
-    """
-    client_ip = request.client.host if request.client else "127.0.0.1"
+def google_auth(req: GoogleLoginRequest, request: Request, response: Response, db: Session = Depends(get_db)):
+    """Authenticate a student using Google's stable subject identifier."""
+    claims = _verify_google_token(req.credential)
+    subject = claims.get("sub")
+    if not isinstance(subject, str) or not subject or claims.get("email_verified") is not True:
+        raise HTTPException(status_code=401, detail="A verified Google account is required.")
+    try:
+        email = EmailRequest(email=claims.get("email")).email
+    except ValueError:
+        raise HTTPException(status_code=401, detail="Google returned an invalid email address.") from None
 
-    # 1. Resolve identity from credential token if provided
-    clean_email = None
-    display_name = None
-
-    if req.credential and req.credential.strip():
-        # Validate Google OIDC ID token on the server
-        id_info = _verify_google_token(req.credential.strip())
-        clean_email = id_info.get("email", "").strip().lower()
-        display_name = id_info.get("name") or req.name
-    elif req.email and req.email.strip():
-        # Allowed in local development or test suites when external Google network isn't reachable
-        clean_email = req.email.strip().lower()
-        display_name = req.name.strip() if req.name else None
-    else:
-        raise HTTPException(
-            status_code=status.HTTP_400_BAD_REQUEST,
-            detail="Google ID token (credential) or valid email address is required"
-        )
-
-    if not clean_email or "@" not in clean_email:
-        raise HTTPException(
-            status_code=status.HTTP_400_BAD_REQUEST,
-            detail="Valid email address is required for Google Sign-In"
-        )
-
-    user = db.query(UserDB).filter(UserDB.email == clean_email).first()
-
-    # Determine if this email matches system administrator credentials or domain
-    admin_emails = ["admin@careerhub.local", "admin@hub.com"]
-    if settings.ADMIN_EMAIL:
-        admin_emails.append(settings.ADMIN_EMAIL.lower().strip())
-    is_admin_email = clean_email.lower().strip() in admin_emails
-
-    if not display_name:
-        display_name = clean_email.split("@")[0].replace(".", " ").title()
-
-    is_new_user = False
-
-    if not user:
-        is_new_user = True
-        user_id = f"usr_google_{uuid.uuid4().hex[:10]}"
-        assigned_role = UserRole.ADMIN.value if is_admin_email else UserRole.STUDENT.value
-        user = UserDB(
-            id=user_id,
-            email=clean_email,
-            password_hash=hash_password(uuid.uuid4().hex),
-            role=assigned_role,
-            is_active=True,
-            auth_provider="google",
-            is_onboarded=False
-        )
+    user_id = "usr_google_" + hashlib.sha256(subject.encode("utf-8")).hexdigest()[:32]
+    user = db.get(UserDB, user_id)
+    is_new_user = user is None
+    name = (claims.get("name") or email.split("@", 1)[0]).strip()[:128] or email.split("@", 1)[0][:128]
+    if user is None:
+        reserved_email = (settings.ADMIN_EMAIL or "").strip().lower()
+        if email == reserved_email or db.query(UserDB).filter_by(email=email).first():
+            raise HTTPException(status_code=409, detail="This account requires its original sign-in method.")
+        user = UserDB(id=user_id, email=email, password_hash=hash_password(uuid.uuid4().hex),
+                      role=UserRole.STUDENT.value, is_active=True, auth_provider="google")
         db.add(user)
-
-        # Create student profile if not admin
-        if assigned_role == UserRole.STUDENT.value:
-            student_profile = StudentDB(
-                id=user_id,
-                user_id=user_id,
-                name=display_name,
-                email=clean_email,
-                skills="[]",
-                preferred_roles="[]",
-                preferred_locations="[]",
-                remote_preference=True
-            )
-            db.add(student_profile)
-        db.commit()
-        db.refresh(user)
-
-        log_audit_event(
-            db=db,
-            event_type="GOOGLE_REGISTER",
-            actor=clean_email,
-            target=user.id,
-            details={"role": assigned_role},
-            ip_address=client_ip
-        )
+        db.add(StudentDB(id=user_id, user_id=user_id, name=name, email=email))
+        try:
+            db.commit()
+        except IntegrityError:
+            db.rollback()
+            raise HTTPException(status_code=409, detail="Could not create the Google account.") from None
+    elif not user.is_active or user.role != UserRole.STUDENT.value or user.auth_provider != "google":
+        raise HTTPException(status_code=403, detail="Google sign-in is unavailable for this account.")
     else:
-        # Existing user: Account linking (if registered previously with email, link with google auth)
-        if not user.auth_provider or user.auth_provider == "local":
-            user.auth_provider = "google"
+        student = db.get(StudentDB, user.id)
+        if student and student.name:
+            name = student.name
 
-        # Upgrade role to ADMIN if matching admin email
-        if is_admin_email and user.role != UserRole.ADMIN.value:
-            user.role = UserRole.ADMIN.value
-
-        db.commit()
-        db.refresh(user)
-
-        # If student has a profile, check whether profile name is set
-        if user.role == UserRole.STUDENT.value:
-            stud = db.query(StudentDB).filter((StudentDB.id == user.id) | (StudentDB.user_id == user.id)).first()
-            if stud and stud.name:
-                display_name = stud.name
-
-        log_audit_event(
-            db=db,
-            event_type="GOOGLE_LOGIN",
-            actor=clean_email,
-            target=user.id,
-            details={"role": user.role},
-            ip_address=client_ip
-        )
-
-    token = create_access_token({
-        "sub": user.id,
-        "email": user.email,
-        "role": user.role
-    })
-
+    log_audit_event(
+        db=db, event_type="GOOGLE_REGISTER" if is_new_user else "GOOGLE_LOGIN",
+        actor=user.email, target=user.id,
+        ip_address=request.client.host if request.client else "127.0.0.1",
+    )
+    token = create_access_token({"sub": user.id, "email": user.email, "role": user.role, "ver": user.session_version})
+    _set_session_cookie(response, token)
     return TokenResponse(
         access_token=token,
-        token_type="bearer",
         user=UserResponse(
-            id=user.id,
-            email=user.email,
-            role=user.role,
-            name=display_name,
-            is_active=user.is_active,
-            auth_provider=user.auth_provider or "google",
+            id=user.id, email=user.email, role=user.role, name=name,
+            is_active=user.is_active, auth_provider=user.auth_provider,
             is_onboarded=bool(user.is_onboarded),
-            created_at=user.created_at.isoformat() if user.created_at else None
+            created_at=user.created_at.isoformat() if user.created_at else None,
         ),
         is_new_user=is_new_user,
-        redirect_url="/admin" if user.role == UserRole.ADMIN.value else "/"
     )
-

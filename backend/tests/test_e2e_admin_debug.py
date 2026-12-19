@@ -230,7 +230,7 @@ def test_06_student_fail_closed_verification_gate(test_client, auth_admin_header
     try:
         unverif_opp = OpportunityDB(
             id="opp_unverif_e2e_test",
-            title="Unverified Shady Intern",
+            title="Publication Gate Unverified Shady Intern",
             company="Unknown Corp",
             apply_url="https://unknown-corp.example.com/apply",
             source="Telegram",
@@ -239,12 +239,13 @@ def test_06_student_fail_closed_verification_gate(test_client, auth_admin_header
         )
         verif_opp = OpportunityDB(
             id="opp_verif_e2e_test",
-            title="Verified Official Intern 2026",
+            title="Publication Gate Verified Official Intern 2026",
             company="Verified Global Corp",
-            apply_url="https://verified-global.example.com/apply",
+            apply_url="https://www.stripe.com/jobs/123",
             source="Company Careers",
             status="active",
-            verification_status="VERIFIED"
+            verification_status="VERIFIED",
+            approval_status="approved"
         )
         db.merge(unverif_opp)
         db.merge(verif_opp)
@@ -253,7 +254,7 @@ def test_06_student_fail_closed_verification_gate(test_client, auth_admin_header
         db.close()
 
     # 2. Student query to /api/opportunities (unauthenticated / student)
-    opps_res = test_client.get("/api/opportunities?limit=200")
+    opps_res = test_client.get("/api/opportunities", params={"q": "publication gate", "limit": 200})
     assert opps_res.status_code == 200
     student_jobs = opps_res.json()
     job_ids = [j.get("id") for j in student_jobs]

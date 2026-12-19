@@ -18,10 +18,6 @@ def get_current_student(student_id: str = "default_student") -> Student:
             (StudentDB.id == student_id) | (StudentDB.user_id == student_id)
         ).first()
 
-        if not db_student and student_id == "default_student":
-            # fallback to any first student if default
-            db_student = session.query(StudentDB).first()
-
         if db_student:
             return Student(
                 name=db_student.name,
@@ -29,7 +25,7 @@ def get_current_student(student_id: str = "default_student") -> Student:
                 education=db_student.education or "B.Tech",
                 branch=db_student.branch or "Computer Science",
                 graduation_year=db_student.graduation_year or 2026,
-                cgpa=db_student.cgpa or 8.5,
+                cgpa=db_student.cgpa,
                 skills=json.loads(db_student.skills or "[]"),
                 preferred_roles=json.loads(db_student.preferred_roles or "[]"),
                 preferred_locations=json.loads(db_student.preferred_locations or "[]"),
@@ -56,7 +52,7 @@ def get_current_student(student_id: str = "default_student") -> Student:
     return Student(name="Student Candidate")
 
 
-def update_current_student(student: Student, student_id: str = "default_student") -> Student:
+def update_current_student(student: Student, student_id: str = "default_student", *, mark_onboarded: bool = True) -> Student:
     """Update student profile in database and persist."""
     session = SessionLocal()
     try:
@@ -94,7 +90,7 @@ def update_current_student(student: Student, student_id: str = "default_student"
         db_user = session.query(UserDB).filter(UserDB.id == student_id).first()
         if not db_user and db_student.user_id:
             db_user = session.query(UserDB).filter(UserDB.id == db_student.user_id).first()
-        if db_user:
+        if db_user and mark_onboarded:
             db_user.is_onboarded = True
 
         session.commit()

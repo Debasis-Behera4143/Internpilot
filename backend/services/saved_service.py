@@ -2,13 +2,25 @@
 
 import json
 from typing import List, Optional
-from datetime import datetime, timezone
+from datetime import date, datetime, timezone
+from sqlalchemy import or_
+from sqlalchemy.exc import IntegrityError
 from backend.models.opportunity import Opportunity
 from backend.models.saved_opportunity import SavedOpportunity
 from backend.database.db import SessionLocal, SavedOpportunityDB, OpportunityDB
 from backend.utils.logger import get_logger
 
 logger = get_logger("saved_service")
+
+
+def _published(query):
+    return query.filter(
+        OpportunityDB.verification_status == "VERIFIED",
+        or_(OpportunityDB.approval_status == "approved", OpportunityDB.approval_status.is_(None)),
+        OpportunityDB.status.in_(("active", "open")),
+        or_(OpportunityDB.deadline.is_(None), OpportunityDB.deadline == "",
+            OpportunityDB.deadline >= date.today().isoformat()),
+    )
 
 
 def save_opportunity_for_student(
@@ -19,7 +31,7 @@ def save_opportunity_for_student(
     session = SessionLocal()
     try:
         # Verify opportunity exists
-        opp = session.query(OpportunityDB).filter_by(id=opportunity_id).first()
+        opp = _published(session.query(OpportunityDB)).filter(OpportunityDB.id == opportunity_id).first()
         if not opp:
             raise ValueError(f"Opportunity '{opportunity_id}' does not exist")
 
@@ -29,30 +41,27 @@ def save_opportunity_for_student(
             opportunity_id=opportunity_id
         ).first()
 
-        if existing:
-            return SavedOpportunity(
-                id=existing.id,
-                student_id=existing.student_id,
-                opportunity_id=existing.opportunity_id,
-                created_at=existing.created_at.isoformat() if existing.created_at else datetime.now(timezone.utc).isoformat()
+        if existing is None:
+            now = datetime.now(timezone.utc)
+            record = SavedOpportunityDB(
+                id=f"save_{student_id}_{opportunity_id}",
+                student_id=student_id, opportunity_id=opportunity_id, created_at=now,
             )
-
-        save_id = f"save_{student_id}_{opportunity_id}"
-        now = datetime.now(timezone.utc)
-        record = SavedOpportunityDB(
-            id=save_id,
-            student_id=student_id,
-            opportunity_id=opportunity_id,
-            created_at=now
-        )
-        session.add(record)
-        session.commit()
+            session.add(record)
+            try:
+                session.commit()
+                existing = record
+            except IntegrityError:
+                session.rollback()
+                existing = session.query(SavedOpportunityDB).filter_by(
+                    student_id=student_id, opportunity_id=opportunity_id,
+                ).one_or_none()
+                if existing is None:
+                    raise
 
         return SavedOpportunity(
-            id=save_id,
-            student_id=student_id,
-            opportunity_id=opportunity_id,
-            created_at=now.isoformat()
+            id=existing.id, student_id=existing.student_id, opportunity_id=existing.opportunity_id,
+            created_at=(existing.created_at or datetime.now(timezone.utc)).isoformat(),
         )
     finally:
         session.close()
@@ -100,7 +109,11 @@ def get_saved_opportunity_ids(student_id: str = "default_student") -> List[str]:
     """Retrieve all opportunity IDs bookmarked by the student."""
     session = SessionLocal()
     try:
-        records = session.query(SavedOpportunityDB.opportunity_id).filter_by(student_id=student_id).all()
+        records = _published(
+            session.query(SavedOpportunityDB.opportunity_id)
+            .join(OpportunityDB, OpportunityDB.id == SavedOpportunityDB.opportunity_id)
+            .filter(SavedOpportunityDB.student_id == student_id)
+        ).all()
         return [r[0] for r in records]
     finally:
         session.close()
@@ -113,7 +126,7 @@ def get_saved_opportunities_for_student(
     session = SessionLocal()
     try:
         rows = (
-            session.query(OpportunityDB)
+            _published(session.query(OpportunityDB))
             .join(SavedOpportunityDB, OpportunityDB.id == SavedOpportunityDB.opportunity_id)
             .filter(SavedOpportunityDB.student_id == student_id)
             .order_by(SavedOpportunityDB.created_at.desc())
@@ -142,7 +155,9 @@ def get_saved_opportunities_for_student(
                 apply_url=row.apply_url,
                 posted_date=row.posted_date,
                 collected_date=row.collected_date,
-                status=row.status
+                status=row.status,
+                verification_status=row.verification_status,
+                approval_status=row.approval_status or "approved",
             ))
         return results
     finally:

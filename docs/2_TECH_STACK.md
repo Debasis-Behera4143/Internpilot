@@ -27,8 +27,8 @@ The platform is designed with a strict **local-first, zero-cost, high-performanc
 | **Telegram Scraping** | **Telethon / Bot API** | `>=1.34.0` | Automated ingestion from public student opportunity channels | Native MTProto support; handles rate limits & channel message streams |
 | **Web Scraping** | **Playwright / BS4** | `>=1.42.0` | Headless browser & HTML parsing for dynamic web portals | Robust handling of client-side rendered job listing pages |
 | **Security & Hashing**| **Passlib / Bcrypt** | `>=1.7.4` | Salted cryptographic password hashing for admin accounts | Industry-standard protection against dictionary and rainbow attacks |
-| **Testing Framework** | **Pytest** | `>=8.1.1` | Comprehensive test runner for unit & integration testing | Parametrized fixtures, detailed assertions, 115+ automated tests |
-| **Automation** | **Windows Batch (`run.bat`)** | CMD / CLI | Automated environment verification, venv setup, and server launch | Single double-click execution for users without technical expertise |
+| **Testing Framework** | **Pytest** | `>=8.1.1` | Comprehensive test runner for unit & integration testing | Parametrized fixtures, detailed assertions, 333 automated tests |
+| **Automation** | **Windows Batch (`run/run.bat`)** | CMD / CLI | Automated environment verification, venv setup, and server launch | Single double-click execution for users without technical expertise |
 
 ---
 
@@ -197,10 +197,10 @@ Where:
 
 ## 8. Development, Testing & Launcher Tooling
 
-- **Test Suite**: Built on `pytest` (`tests/`), providing 115+ automated unit and integration tests covering API endpoints, scoring formulas, regex extraction, and deduplication logic.
-- **One-Click Windows Launcher (`run.bat`)**:
+- **Test Suite**: Built on `pytest` (`backend/tests/`), providing 333 automated unit and integration tests covering API endpoints, scoring formulas, regex extraction, and deduplication logic.
+- **One-Click Windows Launcher (`run/run.bat`)**:
   - Validates Python 3.10+ in PATH.
-  - Automatically creates and activates `venv`.
+  - Automatically creates and uses `run/venv`.
   - Installs dependencies from `requirements.txt`.
   - Prepares default `.env` from `.env.example`.
   - Starts Uvicorn server and provides terminal link.

@@ -1,6 +1,7 @@
 """Security utility module: password hashing with bcrypt, JWT token handling, token revocation blacklist, and login brute-force protection."""
 
 import os
+import uuid
 import time
 import hashlib
 import datetime
@@ -10,11 +11,14 @@ import bcrypt
 import jwt
 
 from backend.utils.logger import get_logger
+from backend.utils.config import settings
 
 logger = get_logger("security")
 
 # Configuration with safe fallback for local development
-JWT_SECRET_KEY: str = os.getenv("JWT_SECRET_KEY", "internpilot-local-secure-jwt-secret-key-32bytes-min!")
+JWT_SECRET_KEY: str = settings.JWT_SECRET_KEY
+if len(JWT_SECRET_KEY.encode("utf-8")) < 32 or JWT_SECRET_KEY == "internpilot-local-secure-jwt-secret-key-32bytes-min!":
+    raise RuntimeError("JWT_SECRET_KEY must contain a unique secret of at least 32 bytes.")
 JWT_ALGORITHM: str = "HS256"
 ACCESS_TOKEN_EXPIRE_MINUTES: int = int(os.getenv("ACCESS_TOKEN_EXPIRE_MINUTES", "1440"))  # 24 hours
 
@@ -31,8 +35,9 @@ def hash_password(password: str) -> str:
     """Hash a plaintext password using bcrypt with automatic salt generation."""
     if not password:
         raise ValueError("Password cannot be empty")
-    # Truncate password to 72 bytes as per bcrypt specification
-    pw_bytes = password.encode("utf-8")[:72]
+    pw_bytes = password.encode("utf-8")
+    if len(pw_bytes) > 72:
+        raise ValueError("Password exceeds 72 UTF-8 bytes")
     salt = bcrypt.gensalt(rounds=12)
     hashed = bcrypt.hashpw(pw_bytes, salt)
     return hashed.decode("utf-8")
@@ -43,7 +48,9 @@ def verify_password(plain_password: str, hashed_password: str) -> bool:
     if not plain_password or not hashed_password:
         return False
     try:
-        pw_bytes = plain_password.encode("utf-8")[:72]
+        pw_bytes = plain_password.encode("utf-8")
+        if len(pw_bytes) > 72:
+            return False
         hash_bytes = hashed_password.encode("utf-8")
         return bcrypt.checkpw(pw_bytes, hash_bytes)
     except Exception:
@@ -54,22 +61,23 @@ def create_access_token(data: Dict[str, Any], expires_delta: Optional[timedelta]
     """Generate a signed JWT access token containing arbitrary payload claims."""
     to_encode = data.copy()
     now = datetime.datetime.now(timezone.utc)
-    if expires_delta:
+    if expires_delta is not None:
         expire = now + expires_delta
     else:
         expire = now + timedelta(minutes=ACCESS_TOKEN_EXPIRE_MINUTES)
-    to_encode.update({"exp": expire, "iat": now})
+    to_encode.update({"exp": expire, "iat": now, "jti": uuid.uuid4().hex})
     encoded_jwt = jwt.encode(to_encode, JWT_SECRET_KEY, algorithm=JWT_ALGORITHM)
     return encoded_jwt
 
 
 def decode_access_token(token: str) -> Optional[Dict[str, Any]]:
     """Decode and validate a JWT access token. Returns decoded payload or None if invalid/expired/revoked."""
-    if not token or is_token_revoked(token):
+    if not token:
         return None
     try:
-        payload = jwt.decode(token, JWT_SECRET_KEY, algorithms=[JWT_ALGORITHM])
-        return payload
+        payload = jwt.decode(token, JWT_SECRET_KEY, algorithms=[JWT_ALGORITHM],
+                             options={"require": ["sub", "iat", "exp", "jti"]})
+        return None if is_token_revoked(token) else payload
     except Exception:
         return None
 
@@ -86,7 +94,6 @@ def revoke_token(token: str) -> bool:
     if not token:
         return False
     t_hash = _compute_token_hash(token)
-    _token_blacklist_cache.add(t_hash)
 
     # Persist in DB
     try:
@@ -102,6 +109,7 @@ def revoke_token(token: str) -> bool:
                 )
                 session.add(rev_entry)
                 session.commit()
+            _token_blacklist_cache.add(t_hash)
             return True
         except Exception as e:
             logger.warning(f"Error persisting revoked token hash: {e}")
@@ -109,12 +117,12 @@ def revoke_token(token: str) -> bool:
                 session.rollback()
             except Exception:
                 pass
-            return True
+            return False
         finally:
             session.close()
     except Exception as e:
-        logger.warning(f"Error importing DB in revoke_token: {e}")
-        return True
+        logger.warning("Could not persist session revocation", exc_info=True)
+        return False
 
 
 def is_token_revoked(token: str) -> bool:
@@ -135,12 +143,11 @@ def is_token_revoked(token: str) -> bool:
                 _token_blacklist_cache.add(t_hash)
                 return True
             return False
-        except Exception:
-            return False
         finally:
             session.close()
     except Exception:
-        return False
+        logger.warning("Could not verify session revocation", exc_info=True)
+        return True
 
 
 # =========================================================================

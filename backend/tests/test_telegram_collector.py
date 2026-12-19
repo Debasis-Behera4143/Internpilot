@@ -1,6 +1,6 @@
 """Comprehensive test suite for Telegram public channel ingestion collector."""
 
-from datetime import date
+from datetime import date, timedelta
 from unittest.mock import patch, MagicMock
 from backend.collectors.telegram_collector import TelegramCollector, normalize_unicode_text
 from backend.services.deduplication_service import deduplicate_opportunities
@@ -175,14 +175,15 @@ def test_no_guess_field_extraction_and_anti_hallucination():
     collector = TelegramCollector(channels=["JOBSANDINTERNSHIPSUPDATES"])
 
     # Post 1: Full details
-    p1_text = """
+    deadline = (date.today() + timedelta(days=14)).isoformat()
+    p1_text = f"""
     Microsoft is hiring!
     Role: Software Engineer Intern
     Company: Microsoft India
     Location: Bengaluru, India
     Stipend: ₹1,25,000 / month
     Skills: Python, C++, Data Structures, Algorithms, Azure
-    Deadline: 2026-11-15
+    Deadline: {deadline}
     """
     opp1 = collector.extract_opportunity_from_text(
         text=p1_text,
@@ -194,7 +195,7 @@ def test_no_guess_field_extraction_and_anti_hallucination():
     assert "Software Engineer" in opp1.title
     assert "Microsoft" in opp1.company
     assert opp1.stipend == "₹1,25,000 / month"
-    assert opp1.deadline == "2026-11-15"
+    assert opp1.deadline == deadline
     assert opp1.apply_url == "https://careers.microsoft.com/students/apply/101"
     assert opp1.source == "Telegram"
     assert opp1.source_channel == "JOBSANDINTERNSHIPSUPDATES"
@@ -303,7 +304,8 @@ def test_end_to_end_new_telegram_opportunity():
         "Skills: Python, FastAPI, Docker\n"
         "Apply: https://jobs.lever.co/xyzcorp/sde-intern-2026\n"
     )
-    posted_iso = "2026-10-05T09:15:30+05:30"
+    posted_day = date.today().isoformat()
+    posted_iso = f"{posted_day}T09:15:30+05:30"
     source_msg_id = "jobsandinternshipsupdates/999888"
 
     # 1. Message fetched & opportunity extracted
@@ -320,7 +322,7 @@ def test_end_to_end_new_telegram_opportunity():
     assert "Software Engineering Intern" in opp.title
     # Company identified from ATS URL or text
     assert "Xyzcorp" in opp.company or "XYZ Corp" in opp.company or "XYZ" in opp.company
-    assert opp.posted_date == posted_iso
+    assert opp.posted_date == posted_day
     assert opp.source_message_id == source_msg_id
 
     # 2. Opportunity inserted into DB
@@ -345,14 +347,17 @@ def test_end_to_end_new_telegram_opportunity():
     matching_student = [item for item in student_items if item.source_message_id == source_msg_id]
     assert len(matching_student) >= 1
     # Check that it sorts with posted_date preserved
-    assert matching_student[0].posted_date == posted_iso
+    assert matching_student[0].posted_date == posted_day
 
 
-def test_telegram_webhook_endpoint():
+def test_telegram_webhook_endpoint(monkeypatch):
     """Verify POST /api/opportunities/webhook/telegram ingests and publishes new opportunities."""
     from fastapi.testclient import TestClient
     from backend.api.app import app
     client = TestClient(app)
+
+    from backend.utils.config import settings
+    monkeypatch.setattr(settings, "TELEGRAM_WEBHOOK_SECRET", "test-webhook-secret")
 
     unique_title = f"Immediate Webhook Lead Engineer {date.today().isoformat()}"
     payload = {
@@ -363,7 +368,10 @@ def test_telegram_webhook_endpoint():
         "links": ["https://stripe.com/jobs/lead-eng-123"]
     }
 
-    res = client.post("/api/opportunities/webhook/telegram", json=payload)
+    assert client.post("/api/opportunities/webhook/telegram", json=payload).status_code == 401
+    res = client.post("/api/opportunities/webhook/telegram", json=payload, headers={
+        "X-Telegram-Bot-Api-Secret-Token": "test-webhook-secret",
+    })
     assert res.status_code == 200
     data = res.json()
     assert data["status"] == "success"

@@ -1,3 +1,4 @@
+from backend.utils.logo_resolver import resolve_company_logo, is_safe_logo_url
 """Opportunity data model for student opportunities (internships, full-time, research, etc.)."""
 
 from datetime import date, datetime
@@ -57,6 +58,7 @@ class Opportunity(BaseModel):
     source_name: Optional[str] = Field(default=None, description="Human-readable source name or channel handle")
     source_message_id: Optional[str] = Field(default=None, description="Telegram post id or feed item GUID")
     company_url: Optional[str] = Field(default=None, description="Official company website or careers landing page")
+    company_logo: Optional[str] = Field(default=None, description="Validated company logo URL")
     created_at: Optional[str] = Field(default=None, description="ISO timestamp when record was created in database")
 
     def model_post_init(self, __context) -> None:
@@ -68,8 +70,12 @@ class Opportunity(BaseModel):
             self.normalized_url = self.apply_url
         if not self.normalized_company and self.company:
             self.normalized_company = self.company
-        if self.verification_status == "VERIFIED" and self.approval_status in ("pending", None):
+        if self.verification_status == "VERIFIED" and "approval_status" not in self.model_fields_set:
             self.approval_status = "approved"
+        if not self.company_logo:
+            resolved_logo, _ = resolve_company_logo(self.normalized_company or self.company, company_url=self.company_url)
+            if resolved_logo:
+                self.company_logo = resolved_logo
 
     # Additional analytical fields
     match_score: Optional[float] = Field(default=None, description="Calculated AI match score (0-100)")
@@ -82,6 +88,8 @@ class Opportunity(BaseModel):
     def to_student_dict(self) -> dict:
         """Convert to a sanitized dictionary strictly excluding Telegram channels, post URLs, and raw text."""
         mode = "Remote" if self.remote else ("Hybrid" if ("hybrid" in (self.location or "").lower() or "hybrid" in (self.description or "").lower()) else "On-site")
+        resolved_logo, initials = resolve_company_logo(self.normalized_company or self.company, existing_logo_url=self.company_logo, company_url=self.company_url)
+        public_source_url = self.source_url if self.source_url == self.apply_url else None
         return StudentOpportunity(
             id=self.id,
             title=self.title,
@@ -99,7 +107,7 @@ class Opportunity(BaseModel):
             deadline=self.deadline,
             apply_url=self.apply_url,
             application_url=self.application_url or self.apply_url,
-            posted_date=self.posted_date or self.collected_date or date.today().isoformat(),
+            posted_date=self.posted_date,
             status=self.status,
             verification_status=self.verification_status,
             is_verified=(self.verification_status == "VERIFIED"),
@@ -107,7 +115,11 @@ class Opportunity(BaseModel):
             trust_level=self.trust_level,
             match_score=self.match_score,
             missing_skills=self.missing_skills,
-        ).model_dump()
+            company_logo=resolved_logo,
+            company_initials=initials,
+            source=self.source or "Verified Source",
+            source_url=public_source_url,
+        ).model_dump(exclude={"source_url"} if not public_source_url else None)
 
 
     @classmethod
@@ -188,4 +200,8 @@ class StudentOpportunity(BaseModel):
     trust_level: str = "UNVERIFIED_EXTERNAL"
     match_score: Optional[float] = None
     missing_skills: List[str] = Field(default_factory=list)
+    company_logo: Optional[str] = None
+    company_initials: Optional[str] = None
+    source: Optional[str] = "Verified Source"
+    source_url: Optional[str] = None
 

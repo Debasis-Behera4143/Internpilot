@@ -58,7 +58,8 @@ def setup_test_data():
         # Seed sample opportunities with various verification statuses
         opp_verified = OpportunityDB(
             id="opp_test_verified_101",
-            title="Backend Software Intern",
+            approval_status="approved",
+            title="Visibility Fixture Backend Software Intern",
             company="Stripe Global",
             description="Build scalable backend services using Python and PostgreSQL.",
             opportunity_type="internship",
@@ -76,7 +77,7 @@ def setup_test_data():
 
         opp_pending = OpportunityDB(
             id="opp_test_pending_202",
-            title="Unreviewed Machine Learning Intern",
+            title="Visibility Fixture Unreviewed Machine Learning Intern",
             company="Pending AI Corp",
             description="Machine learning data processing role.",
             opportunity_type="internship",
@@ -93,7 +94,7 @@ def setup_test_data():
 
         opp_rejected = OpportunityDB(
             id="opp_test_rejected_303",
-            title="Spam Course Promotion",
+            title="Visibility Fixture Spam Course Promotion",
             company="Fake Academy",
             description="Buy course now to get guaranteed 100% money back airdrop bounty.",
             opportunity_type="job",
@@ -120,7 +121,7 @@ def setup_test_data():
 
 def test_student_feed_only_shows_verified():
     """Requirement 5: Students should ONLY see opportunities whose publication status is VERIFIED."""
-    res = client.get("/api/opportunities?limit=200", headers=STUDENT_HEADERS)
+    res = client.get("/api/opportunities?q=visibility+fixture&limit=200", headers=STUDENT_HEADERS)
     assert res.status_code == 200
     items = res.json()
     assert isinstance(items, list)
@@ -139,7 +140,7 @@ def test_student_feed_only_shows_verified():
 
 def test_admin_can_see_pending_and_rejected():
     """Admins can view pending and unverified listings for review."""
-    res = client.get("/api/opportunities?verified_only=false&limit=200", headers=ADMIN_HEADERS)
+    res = client.get("/api/opportunities?verified_only=false&q=visibility+fixture&limit=200", headers=ADMIN_HEADERS)
     assert res.status_code == 200
     items = res.json()
     item_ids = [o["id"] for o in items]

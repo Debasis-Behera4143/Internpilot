@@ -108,6 +108,7 @@ def test_user_login_and_token_generation(test_db):
 
 def test_unauthenticated_protected_endpoints():
     """Verify that student-protected APIs strictly return 401 when no token is provided."""
+    client = TestClient(app)
     # Profile
     res_prof = client.get("/api/student")
     assert res_prof.status_code == 401
@@ -234,6 +235,7 @@ def test_source_privacy_student_vs_admin(test_db):
         raw_text="CONFIDENTIAL TELEGRAM MESSAGE CONTENT SCRAPED HERE",
         status="active",
         verification_status="VERIFIED",
+        approval_status="approved",
     )
     test_db.add(tg_opp)
     test_db.commit()
@@ -254,17 +256,17 @@ def test_source_privacy_student_vs_admin(test_db):
         s_headers = {"Authorization": f"Bearer {s_token}"}
 
 
-        res_student_opps = client.get("/api/opportunities", headers=s_headers)
+        res_student_opps = client.get("/api/opportunities", params={"company": "Neural Labs Inc"}, headers=s_headers)
         assert res_student_opps.status_code == 200
         student_opps_list = res_student_opps.json()
 
         target_for_student = next((o for o in student_opps_list if o.get("id") == opp_id), None)
-        if target_for_student:
-            # Crucial assertions: NO Telegram channel, NO Telegram post URL, NO raw text in student response
-            assert "source_channel" not in target_for_student
-            assert "source_url" not in target_for_student
-            assert "raw_text" not in target_for_student
-            assert target_for_student.get("apply_url") == "https://neurallabs.ai/careers/apply/123"
+        assert target_for_student is not None
+        # Crucial assertions: NO Telegram channel, NO Telegram post URL, NO raw text in student response
+        assert "source_channel" not in target_for_student
+        assert "source_url" not in target_for_student
+        assert "raw_text" not in target_for_student
+        assert target_for_student.get("apply_url") == "https://neurallabs.ai/careers/apply/123"
 
         # Check single opportunity retrieval for student
         res_single = client.get(f"/api/opportunities/{opp_id}", headers=s_headers)

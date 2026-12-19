@@ -51,8 +51,8 @@ class SampleCollector(BaseCollector):
                 eligibility="B.Tech / M.Tech / M.S. in CS, AI, DS or related field",
                 deadline=date.today().isoformat(),
                 source="Campus Outreach",
-                source_url="https://example.com/careers/ml-intern",
-                apply_url="https://example.com/careers/ml-intern/apply",
+                source_url="https://boards.greenhouse.io/openlabs/jobs/4011234",
+                apply_url="https://boards.greenhouse.io/openlabs/jobs/4011234/apply",
                 posted_date=date.today().isoformat(),
                 status="open"
             ),
@@ -70,8 +70,8 @@ class SampleCollector(BaseCollector):
                 eligibility="Good problem solving and CS fundamentals",
                 deadline=date.today().isoformat(),
                 source="Student Hub Direct",
-                source_url="https://example.com/careers/fullstack-intern",
-                apply_url="https://example.com/careers/fullstack-intern/apply",
+                source_url="https://jobs.lever.co/novacloud/338294a",
+                apply_url="https://jobs.lever.co/novacloud/338294a/apply",
                 posted_date=date.today().isoformat(),
                 status="open"
             ),
@@ -89,8 +89,8 @@ class SampleCollector(BaseCollector):
                 eligibility="Strong mathematical and programming aptitude",
                 deadline=date.today().isoformat(),
                 source="FinTech Portal",
-                source_url="https://example.com/careers/quant-intern",
-                apply_url="https://example.com/careers/quant-intern/apply",
+                source_url="https://jobs.lever.co/alphaquant/774021b",
+                apply_url="https://jobs.lever.co/alphaquant/774021b/apply",
                 posted_date=date.today().isoformat(),
                 status="open"
             )

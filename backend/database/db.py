@@ -3,6 +3,7 @@
 import json
 from typing import Optional
 from datetime import datetime, date, timezone
+import uuid
 from sqlalchemy import create_engine, Column, String, Integer, Float, Boolean, Text, DateTime, text, UniqueConstraint
 from sqlalchemy.orm import declarative_base, sessionmaker
 from backend.utils.config import settings
@@ -58,6 +59,7 @@ class OpportunityDB(Base):
     source_name = Column(String(255), nullable=True)
     source_message_id = Column(String(128), nullable=True)
     company_url = Column(String(512), nullable=True)
+    company_logo = Column(String(512), nullable=True)
 
     created_at = Column(DateTime, default=lambda: datetime.now(timezone.utc))
 
@@ -113,6 +115,7 @@ class UserDB(Base):
     role = Column(String(32), default="STUDENT", nullable=False, index=True)
     is_active = Column(Boolean, default=True)
     auth_provider = Column(String(32), default="local", nullable=False)
+    session_version = Column(String(32), nullable=True)
     is_onboarded = Column(Boolean, default=False)
     created_at = Column(DateTime, default=lambda: datetime.now(timezone.utc))
     updated_at = Column(DateTime, default=lambda: datetime.now(timezone.utc), onupdate=lambda: datetime.now(timezone.utc))
@@ -195,6 +198,14 @@ class AuditLogDB(Base):
     created_at = Column(DateTime, default=lambda: datetime.now(timezone.utc), index=True)
 
 
+class PasswordResetDB(Base):
+    __tablename__ = "password_resets"
+
+    token_hash = Column(String(64), primary_key=True)
+    user_id = Column(String(64), nullable=False, unique=True)
+    expires_at = Column(Integer, nullable=False, index=True)
+
+
 class TokenBlacklistDB(Base):
     __tablename__ = "token_blacklist"
 
@@ -237,6 +248,7 @@ def init_db():
 
         for col_name, col_type in [
             ("auth_provider", "VARCHAR(32) DEFAULT 'local'"),
+            ("session_version", "VARCHAR(32)"),
             ("is_onboarded", "BOOLEAN DEFAULT 0")
         ]:
             try:
@@ -268,7 +280,8 @@ def init_db():
             ("rejection_reason", "TEXT"),
             ("source_name", "VARCHAR(255)"),
             ("source_message_id", "VARCHAR(128)"),
-            ("company_url", "VARCHAR(512)")
+            ("company_url", "VARCHAR(512)"),
+            ("company_logo", "VARCHAR(512)")
         ]:
             try:
                 conn.execute(text(f"ALTER TABLE opportunities ADD COLUMN {col_name} {col_type};"))
@@ -279,8 +292,29 @@ def init_db():
         try:
             conn.execute(text("UPDATE opportunities SET application_url = apply_url WHERE application_url IS NULL OR application_url = '';"))
             conn.execute(text("UPDATE opportunities SET normalized_url = apply_url WHERE normalized_url IS NULL OR normalized_url = '';"))
-            conn.execute(text("UPDATE opportunities SET approval_status = 'approved' WHERE verification_status = 'VERIFIED' AND (approval_status IS NULL OR approval_status = 'pending');"))
+            conn.execute(text("UPDATE opportunities SET approval_status = 'approved' WHERE verification_status = 'VERIFIED' AND approval_status IS NULL;"))
             conn.execute(text("UPDATE opportunities SET normalized_company = company WHERE normalized_company IS NULL OR normalized_company = '';"))
+            conn.commit()
+        except Exception:
+            pass
+        # Demote existing records with reserved/placeholder/demo URLs (e.g. .example, example.com)
+        try:
+            conn.execute(text("""
+                UPDATE opportunities
+                SET verification_status = 'PENDING_REVIEW',
+                    approval_status = 'pending',
+                    verification_notes = 'Reserved or placeholder application URL'
+                WHERE verification_status = 'VERIFIED'
+                  AND (apply_url LIKE '%.example%'
+                    OR apply_url LIKE '%example.com%'
+                    OR apply_url LIKE '%example.org%'
+                    OR apply_url LIKE '%example.net%'
+                    OR apply_url LIKE '%example.edu%'
+                    OR apply_url LIKE '%localhost%'
+                    OR apply_url LIKE '%placeholder.com%'
+                    OR apply_url LIKE '%t.me/%'
+                    OR apply_url LIKE '%chat.whatsapp.com%');
+            """))
             conn.commit()
         except Exception:
             pass
@@ -304,33 +338,37 @@ def init_db():
 
 
 def _seed_initial_users():
-    """Seed standard administrator account from environment configuration without mock student accounts."""
-    from backend.utils.security import hash_password
-    db = SessionLocal()
-    try:
-        # Primary Administrator Account (configured via environment or local dev default)
-        admin_email = settings.ADMIN_EMAIL or "admin@careerhub.local"
-        admin_pass = settings.ADMIN_PASSWORD or "CareerHubAdmin2026!"
-        primary_admin = db.query(UserDB).filter_by(email=admin_email).first()
-        if not primary_admin:
-            primary_admin = UserDB(
-                id="default_admin",
-                email=admin_email,
-                password_hash=hash_password(admin_pass),
-                role="ADMIN",
-                is_active=True
-            )
-            db.add(primary_admin)
-        else:
-            primary_admin.role = "ADMIN"
-            primary_admin.password_hash = hash_password(admin_pass)
-            primary_admin.is_active = True
+    """Provision an administrator once, using explicit deployment credentials."""
+    admin_email = (settings.ADMIN_EMAIL or "").strip().lower()
+    admin_password = settings.ADMIN_PASSWORD
+    if not admin_email or not admin_password:
+        return
+    if (len(admin_password) < 16 or len(admin_password.encode("utf-8")) > 72
+            or admin_password == "CareerHubAdmin2026!"):
+        raise RuntimeError("ADMIN_PASSWORD must be unique, at least 16 characters, and at most 72 bytes.")
 
+    from backend.utils.security import hash_password
+    with SessionLocal() as db:
+        existing = db.query(UserDB).filter_by(email=admin_email).first()
+        if existing:
+            if existing.role != "ADMIN" or existing.auth_provider != "local":
+                raise RuntimeError("ADMIN_EMAIL is already assigned to an incompatible account.")
+            if existing.password_hash and _uses_legacy_admin_password(existing.password_hash):
+                existing.password_hash = hash_password(admin_password)
+                db.commit()
+            return
+
+        db.add(UserDB(
+            id=f"usr_{uuid.uuid4().hex[:12]}", email=admin_email, password_hash=hash_password(admin_password),
+            role="ADMIN", is_active=True, auth_provider="local", is_onboarded=True,
+        ))
         db.commit()
-    except Exception:
-        db.rollback()
-    finally:
-        db.close()
+
+
+def _uses_legacy_admin_password(password_hash: str) -> bool:
+    from backend.utils.security import verify_password
+
+    return verify_password("CareerHubAdmin2026!", password_hash)
 
 
 def _seed_initial_sources():

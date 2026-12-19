@@ -1,6 +1,5 @@
 """FastAPI application entrypoint for AI-Powered Student Career & Opportunity Hub."""
 
-import uuid
 from pathlib import Path
 from contextlib import asynccontextmanager
 from fastapi import FastAPI, Request, Depends, HTTPException, status
@@ -10,7 +9,6 @@ from fastapi.responses import FileResponse, RedirectResponse
 from sqlalchemy.orm import Session
 
 from backend.utils.config import settings
-from backend.utils.security import hash_password
 from backend.database.db import SessionLocal, UserDB, get_db
 from backend.database.sync import sync_json_to_db
 from backend.api.routes_auth import router as auth_router
@@ -26,30 +24,6 @@ from backend.services.scheduler_service import start_background_scheduler, stop_
 
 from backend.utils.logger import get_logger
 logger = get_logger("app")
-
-def init_default_admin():
-    """Create default admin user if configured in environment variables."""
-    if settings.ADMIN_EMAIL and settings.ADMIN_PASSWORD:
-        session = SessionLocal()
-        try:
-            admin_email = settings.ADMIN_EMAIL.strip().lower()
-            existing = session.query(UserDB).filter(UserDB.email == admin_email).first()
-            if not existing:
-                admin_user = UserDB(
-                    id=f"usr_{uuid.uuid4().hex[:12]}",
-                    email=admin_email,
-                    password_hash=hash_password(settings.ADMIN_PASSWORD),
-                    role="ADMIN",
-                    is_active=True,
-                )
-                session.add(admin_user)
-                session.commit()
-                logger.info(f"[STARTUP] Initial admin account created for: {admin_email}")
-        except Exception as e:
-            logger.error(f"[STARTUP] Could not initialize default admin: {e}")
-        finally:
-            session.close()
-
 
 async def _async_background_data_sync():
     """Run JSON to DB sync asynchronously so it never delays web server readiness."""
@@ -73,7 +47,6 @@ async def lifespan(app: FastAPI):
         from backend.database.db import init_db
         init_db()
         logger.info("[STARTUP] Database schema ready.")
-        init_default_admin()
     except Exception as e:
         logger.error(f"[STARTUP] Error during minimal database setup: {e}", exc_info=True)
 
@@ -97,10 +70,18 @@ app = FastAPI(
 )
 
 from fastapi.responses import FileResponse, RedirectResponse, JSONResponse
+from fastapi.exceptions import RequestValidationError
 
 # Include Security Headers & Rate Limiting Middleware
 from backend.api.middleware import SecurityHeadersMiddleware
 app.add_middleware(SecurityHeadersMiddleware)
+
+@app.exception_handler(RequestValidationError)
+async def validation_error_handler(_request: Request, exc: RequestValidationError):
+    # Return field names and messages without echoing submitted passwords or tokens.
+    errors = [{key: error[key] for key in ("loc", "msg", "type")} for error in exc.errors()]
+    return JSONResponse(status_code=422, content={"detail": errors})
+
 
 @app.exception_handler(Exception)
 async def api_global_exception_handler(request: Request, exc: Exception):
@@ -123,13 +104,13 @@ cors_origins = [
     "https://internpilot-jql6.onrender.com",
     "https://internpilot-jl6l.onrender.com",
 ]
-if settings.APP_ENV == "development" or settings.DEBUG:
+if settings.APP_ENV == "development":
     cors_origins.append("*")
 
 app.add_middleware(
     CORSMiddleware,
     allow_origins=cors_origins if "*" not in cors_origins else ["*"],
-    allow_credentials=True if "*" not in cors_origins else False,
+    allow_credentials=False,
     allow_methods=["GET", "POST", "PUT", "DELETE", "OPTIONS", "PATCH"],
     allow_headers=["*"],
 )
@@ -239,8 +220,9 @@ def serve_spa_fallback(full_path: str, request: Request, db: Session = Depends(g
         return serve_admin_portal(request, db)
 
     # Check if a static file in frontend directory was requested directly
-    frontend_target = get_frontend_dir() / clean_path
-    if frontend_target.is_file() and not clean_path.endswith(".py"):
+    frontend_root = get_frontend_dir().resolve()
+    frontend_target = (frontend_root / clean_path).resolve()
+    if frontend_target.is_relative_to(frontend_root) and frontend_target.is_file() and not clean_path.endswith(".py"):
         return FileResponse(str(frontend_target))
 
     return _serve_index_file()

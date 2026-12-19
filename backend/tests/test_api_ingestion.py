@@ -105,9 +105,23 @@ def test_submission_validation_errors():
     assert response.status_code in (400, 422)
 
 
-def test_trigger_ingest_endpoint():
-    """Verify POST /api/opportunities/ingest manually runs the pipeline and returns a report."""
+def test_trigger_ingest_endpoint(monkeypatch):
+    """Verify the admin API invokes ingestion and returns its report."""
+    from backend.api import routes_opportunities
+
+    expected_report = {
+        "sources_attempted": 1, "sources_successful": 1, "collected": 2,
+        "duplicates_removed": 1, "saved": 1, "new_added": 1,
+    }
+    calls = []
+
+    def ingest():
+        calls.append(True)
+        return expected_report
+
+    monkeypatch.setattr(routes_opportunities, "run_ingestion_pipeline", ingest)
     response = client.post("/api/opportunities/ingest")
+    assert calls == [True]
     assert response.status_code == 200
     data = response.json()
     assert data["status"] == "success"

@@ -10,8 +10,7 @@
 const state = {
   activeTab: 'home',
   adminSection: 'overview',
-  token: localStorage.getItem('internpilot_token') || null,
-  user: JSON.parse(localStorage.getItem('internpilot_user') || 'null'),
+  user: null,
   savedIds: new Set(),
   search: {
     q: '',
@@ -19,11 +18,11 @@ const state = {
     type: 'all',
     workMode: '',
     experience: '',
+    title: '',
     skills: '',
     company: '',
     postedWithinDays: '',
     hasSalary: false,
-    verifiedOnly: true,
     sortBy: 'newest',
     page: 1,
     limit: 15,
@@ -40,6 +39,15 @@ const state = {
 // ==========================================================================
 
 document.addEventListener('DOMContentLoaded', async () => {
+  initializePasswordRecovery();
+  localStorage.removeItem('internpilot_token');
+  localStorage.removeItem('internpilot_user');
+  try {
+    const response = await fetch('/api/auth/me', { cache: 'no-store' });
+    if (response.ok) state.user = await response.json();
+  } catch (error) {
+    console.warn('Could not restore your session:', error);
+  }
   updateUserInterface();
 
   // Check URL pathname or query parameters for navigation/redirects
@@ -53,12 +61,12 @@ document.addEventListener('DOMContentLoaded', async () => {
     showToast('Admin access required. Please sign in with an administrator account.');
   }
 
-  if (authPrompt && (!state.token || !state.user)) {
+  if (authPrompt && !state.user) {
     showAuthModal(authPrompt === 'register' ? 'register' : 'login');
   }
 
   // Handle direct tab routing based on path
-  if (path === '/jobs' || path === '/opportunities') {
+  if (path === '/jobs' || path === '/opportunities' || path === '/career/jobs') {
     switchTab('jobs');
   } else if (path === '/recommended') {
     switchTab('recommended');
@@ -76,7 +84,7 @@ document.addEventListener('DOMContentLoaded', async () => {
 
   // If user requested #admin or /admin or redirect to /admin
   if (window.location.hash === '#admin' || redirectTarget === '/admin' || path === '/admin') {
-    if (state.token && state.user?.role === 'ADMIN') {
+    if (state.user?.role === 'ADMIN') {
       switchTab('admin');
     } else {
       showToast('Admin privileges required. Access denied.');
@@ -90,9 +98,8 @@ document.addEventListener('DOMContentLoaded', async () => {
   }
 
   await loadSavedIds();
-  await loadHomeFeeds();
-  await executeSearch();
   startLiveFeedWatcher();
+  if (state.activeTab === 'home') await loadHomeFeeds();
 });
 
 // ==========================================================================
@@ -100,17 +107,13 @@ document.addEventListener('DOMContentLoaded', async () => {
 // ==========================================================================
 
 async function fetchWithAuth(url, options = {}) {
-  const headers = options.headers || {};
-  if (state.token) {
-    headers['Authorization'] = `Bearer ${state.token}`;
-  }
-  options.headers = headers;
-
+  const headers = new Headers(options.headers);
+  headers.set('X-InternPilot-Request', '1');
   try {
-    const res = await fetch(url, options);
-    if (res.status === 401) {
-      state.token = null;
-      localStorage.removeItem('internpilot_token');
+    const res = await fetch(url, { ...options, headers });
+    if (res.status === 401 && state.user) {
+      state.user = null;
+      state.savedIds.clear();
       updateUserInterface();
     }
     return res;
@@ -149,6 +152,12 @@ async function safeApiResponse(res) {
   }
 
   if (!res.ok) {
+    if (Array.isArray(data?.detail)) {
+      throw new Error(data.detail.map(({ loc, msg }) => {
+        const label = String(loc?.at(-1) || 'value').replaceAll('_', ' ');
+        return label.charAt(0).toUpperCase() + label.slice(1) + ' - ' + msg.replace(/^Value error, /, '');
+      }).join(' '));
+    }
     const errorMsg = data?.detail || data?.error || data?.message || `Request failed with status ${res.status}`;
     throw new Error(typeof errorMsg === 'string' ? errorMsg : JSON.stringify(errorMsg));
   }
@@ -219,7 +228,7 @@ function updateUserInterface() {
 }
 
 async function updateUserProfileUI() {
-  if (!state.token || !state.user) return;
+  if (!state.user) return;
   const dashBanner = document.getElementById('dashboard-user-banner');
   const dashWelcomeName = document.getElementById('dash-welcome-name');
   const completenessText = document.getElementById('dash-completeness-text');
@@ -293,87 +302,6 @@ function togglePasswordVisibility(inputId, btn) {
   }
 }
 
-function handleForgotPassword() {
-  const modal = document.getElementById('forgot-password-modal');
-  const authModal = document.getElementById('auth-modal');
-  if (authModal) authModal.style.display = 'none';
-  if (modal) {
-    modal.style.display = 'flex';
-    const emailInput = document.getElementById('fp-email');
-    const authEmailInput = document.getElementById('auth-email');
-    if (emailInput && authEmailInput) emailInput.value = authEmailInput.value;
-    const msgBox = document.getElementById('fp-msg-box');
-    if (msgBox) msgBox.style.display = 'none';
-  }
-}
-
-function closeForgotPasswordModal() {
-  const modal = document.getElementById('forgot-password-modal');
-  if (modal) modal.style.display = 'none';
-  const authModal = document.getElementById('auth-modal');
-  if (authModal) authModal.style.display = 'flex';
-}
-
-async function submitForgotPassword() {
-  const emailInput = document.getElementById('fp-email');
-  const msgBox = document.getElementById('fp-msg-box');
-  const submitBtn = document.getElementById('fp-submit-btn');
-
-  if (!emailInput || !emailInput.value.trim()) {
-    if (msgBox) {
-      msgBox.textContent = 'Please enter your registered email address.';
-      msgBox.style.display = 'block';
-      msgBox.style.background = '#fef2f2';
-      msgBox.style.border = '1px solid #fecaca';
-      msgBox.style.color = '#991b1b';
-    }
-    return;
-  }
-
-  const email = emailInput.value.trim();
-  if (submitBtn) {
-    submitBtn.disabled = true;
-    submitBtn.textContent = 'Verifying...';
-  }
-
-  try {
-    const res = await fetch('/api/auth/forgot-password', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ email })
-    });
-    const data = await res.json();
-
-    if (msgBox) {
-      msgBox.style.display = 'block';
-      if (data.auth_provider === 'google') {
-        msgBox.textContent = data.message;
-        msgBox.style.background = '#eff6ff';
-        msgBox.style.border = '1px solid #bfdbfe';
-        msgBox.style.color = '#1e40af';
-      } else {
-        msgBox.textContent = data.message || 'If an account exists, password reset instructions have been sent.';
-        msgBox.style.background = '#f0fdf4';
-        msgBox.style.border = '1px solid #bbf7d0';
-        msgBox.style.color = '#166534';
-      }
-    }
-  } catch (err) {
-    if (msgBox) {
-      msgBox.textContent = 'Error processing request. Please try again.';
-      msgBox.style.display = 'block';
-      msgBox.style.background = '#fef2f2';
-      msgBox.style.border = '1px solid #fecaca';
-      msgBox.style.color = '#991b1b';
-    }
-  } finally {
-    if (submitBtn) {
-      submitBtn.disabled = false;
-      submitBtn.textContent = 'Send Reset Instructions';
-    }
-  }
-}
-
 // Phase 2: Onboarding Mode Selection (Manual vs Fast Resume)
 function chooseOnboardingMode(mode) {
   const choiceView = document.getElementById('ob-choice-view');
@@ -396,6 +324,10 @@ async function handleFastResumeUpload(event) {
   const file = event.target.files?.[0];
   if (!file) return;
 
+  if (file.size === 0 || file.size > 10 * 1024 * 1024) {
+    showToast('Choose a PDF larger than zero bytes and no larger than 10 MB.');
+    return;
+  }
   if (!file.name.toLowerCase().endsWith('.pdf')) {
     showToast('Only PDF resume documents are supported.');
     return;
@@ -458,9 +390,9 @@ async function confirmExtractedProfile() {
   const projects = document.getElementById('rev-projects')?.value.split(',').map(s => s.trim()).filter(Boolean) || [];
   const roles = document.getElementById('rev-roles')?.value.split(',').map(s => s.trim()).filter(Boolean) || [];
 
-  if (state.token) {
+  if (state.user) {
     try {
-      await fetchWithAuth('/api/student', {
+      const response = await fetchWithAuth('/api/student', {
         method: 'PUT',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
@@ -477,8 +409,10 @@ async function confirmExtractedProfile() {
           remote_preference: true
         })
       });
+      await safeApiResponse(response);
     } catch (e) {
-      console.warn('Could not save confirmed profile:', e);
+      showToast(e.message || 'Could not save your profile.');
+      return;
     }
   }
 
@@ -527,9 +461,9 @@ async function finishOnboarding() {
   const remote = document.getElementById('ob-remote')?.checked !== false;
 
   // Persist to profile API if signed in
-  if (state.token) {
+  if (state.user) {
     try {
-      await fetchWithAuth('/api/student', {
+      const response = await fetchWithAuth('/api/student', {
         method: 'PUT',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
@@ -546,8 +480,10 @@ async function finishOnboarding() {
           remote_preference: remote
         })
       });
+      await safeApiResponse(response);
     } catch (e) {
-      console.warn('Could not save onboarding profile:', e);
+      showToast(e.message || 'Could not save your profile.');
+      return;
     }
   }
 
@@ -557,17 +493,15 @@ async function finishOnboarding() {
 }
 
 async function handleLogout() {
-  if (state.token) {
-    try {
-      await fetchWithAuth('/api/auth/logout', { method: 'POST' });
-    } catch (e) {
-      console.warn('Logout API failed:', e);
-    }
+  try {
+    const response = await fetchWithAuth('/api/auth/logout', { method: 'POST' });
+    await safeApiResponse(response);
+  } catch (error) {
+    showToast(error.message || 'Could not sign out. Please try again.');
+    return;
   }
-  state.token = null;
   state.user = null;
-  localStorage.removeItem('internpilot_token');
-  localStorage.removeItem('internpilot_user');
+  state.savedIds.clear();
   updateUserInterface();
   showToast('Signed out successfully.');
   switchTab('home');
@@ -591,7 +525,7 @@ async function switchDemoPersona(personaId) {
       if (btnB) btnB.classList.add('active');
     }
 
-    const res = await fetch(`/api/student/demo/${personaId}`, { method: 'POST' });
+    const res = await fetchWithAuth(`/api/student/demo/${personaId}`, { method: 'POST' });
     if (!res.ok) throw new Error('Failed to switch persona');
     
     // Auto login
@@ -604,7 +538,6 @@ async function switchDemoPersona(personaId) {
       name: name,
       role: 'STUDENT'
     };
-    localStorage.setItem('internpilot_user', JSON.stringify(state.user));
     updateUserInterface();
     showToast(`Switched candidate profile to: ${name}`);
 
@@ -653,7 +586,7 @@ function switchTab(tabId) {
   } else if (tabId === 'profile') {
     loadProfile();
   } else if (tabId === 'admin') {
-    if (!state.token || state.user?.role !== 'ADMIN') {
+    if (state.user?.role !== 'ADMIN') {
       showToast('Admin access required. Please sign in with an administrator account.');
       showAuthModal('login');
       switchTab('home');
@@ -682,6 +615,8 @@ function executeHomeSearch() {
   const locInput = document.getElementById('search-location-input');
   if (qInput) qInput.value = q;
   if (locInput) locInput.value = loc;
+  const locationFilter = document.getElementById('filter-location-input');
+  if (locationFilter) locationFilter.value = loc;
 
   state.search.q = q;
   state.search.location = loc;
@@ -696,8 +631,8 @@ function quickFilterHome(filterType) {
   else if (filterType === 'job') state.search.type = 'job';
   else if (filterType === 'remote') state.search.workMode = 'remote';
   else if (filterType === 'fresher') state.search.experience = 'fresher';
-  else if (filterType === 'verified') state.search.verifiedOnly = true;
 
+  syncQuickFilters();
   switchTab('jobs');
 }
 
@@ -706,7 +641,7 @@ async function loadHomeFeeds() {
   const latestContainer = document.getElementById('home-latest-list');
 
   // Load 3 top recommendations
-  if (recContainer) {
+  if (recContainer && state.user) {
     try {
       const res = await fetchWithAuth('/api/matching/recommendations?min_score=30&limit=3');
       if (res.ok) {
@@ -763,23 +698,27 @@ function executeSearch() {
 
   state.search.q = queryInput ? queryInput.value.trim() : '';
   state.search.location = locInput ? locInput.value.trim() : '';
+  const locationFilter = document.getElementById('filter-location-input');
+  if (locationFilter) locationFilter.value = state.search.location;
   state.search.page = 1;
 
   loadOpportunities();
+}
+
+function syncQuickFilters() {
+  const selected = new Set([state.search.type, state.search.workMode, state.search.experience]);
+  document.querySelectorAll('.filter-pill[data-filter]').forEach(button => {
+    const active = selected.has(button.dataset.filter);
+    button.classList.toggle('active', active);
+    button.setAttribute('aria-pressed', String(active));
+  });
 }
 
 function setQuickTypeFilter(typeVal) {
   state.search.type = typeVal;
   state.search.page = 1;
 
-  document.querySelectorAll('.filter-pill[data-filter]').forEach(el => {
-    const f = el.getAttribute('data-filter');
-    if (['all', 'job', 'internship', 'apprenticeship', 'fulltime', 'parttime'].includes(f)) {
-      if (f === typeVal) el.classList.add('active');
-      else el.classList.remove('active');
-    }
-  });
-
+  syncQuickFilters();
   loadOpportunities();
 }
 
@@ -787,14 +726,7 @@ function toggleQuickWorkMode(modeVal) {
   state.search.workMode = (state.search.workMode === modeVal) ? '' : modeVal;
   state.search.page = 1;
 
-  document.querySelectorAll('.filter-pill[data-filter]').forEach(el => {
-    const f = el.getAttribute('data-filter');
-    if (['remote', 'hybrid', 'onsite'].includes(f)) {
-      if (f === state.search.workMode) el.classList.add('active');
-      else el.classList.remove('active');
-    }
-  });
-
+  syncQuickFilters();
   loadOpportunities();
 }
 
@@ -802,14 +734,7 @@ function toggleQuickExperience(expVal) {
   state.search.experience = (state.search.experience === expVal) ? '' : expVal;
   state.search.page = 1;
 
-  document.querySelectorAll('.filter-pill[data-filter]').forEach(el => {
-    const f = el.getAttribute('data-filter');
-    if (['fresher', 'experienced'].includes(f)) {
-      if (f === state.search.experience) el.classList.add('active');
-      else el.classList.remove('active');
-    }
-  });
-
+  syncQuickFilters();
   loadOpportunities();
 }
 
@@ -820,32 +745,32 @@ function applyCompactFilters() {
   const compVal = document.getElementById('filter-company-input')?.value.trim() || '';
   const salVal = document.getElementById('filter-salary-select')?.value || '';
   const postedVal = document.getElementById('filter-posted-select')?.value || '';
-  const verifOnly = document.getElementById('filter-verified-only')?.checked !== false;
 
   state.search.location = locVal;
-  if (roleVal) state.search.q = roleVal;
+  const locationSearch = document.getElementById('search-location-input');
+  if (locationSearch) locationSearch.value = locVal;
+  state.search.title = roleVal;
   state.search.skills = skillsVal;
   state.search.company = compVal;
-  state.search.hasSalary = (salVal === 'has_salary' || salVal === 'high');
+  state.search.hasSalary = salVal === 'has_salary';
   state.search.postedWithinDays = postedVal;
-  state.search.verifiedOnly = verifOnly;
   state.search.page = 1;
 
   loadOpportunities();
 }
 
-function resetAllFilters() {
+function resetAllFilters(reload = true) {
   state.search = {
     q: '',
     location: '',
     type: 'all',
     workMode: '',
     experience: '',
+    title: '',
     skills: '',
     company: '',
     postedWithinDays: '',
     hasSalary: false,
-    verifiedOnly: true,
     sortBy: 'newest',
     page: 1,
     limit: 15,
@@ -861,7 +786,7 @@ function resetAllFilters() {
   const fComp = document.getElementById('filter-company-input');
   const fSal = document.getElementById('filter-salary-select');
   const fPost = document.getElementById('filter-posted-select');
-  const fVerif = document.getElementById('filter-verified-only');
+  const sort = document.getElementById('sort-select');
 
   if (qInp) qInp.value = '';
   if (locInp) locInp.value = '';
@@ -871,14 +796,10 @@ function resetAllFilters() {
   if (fComp) fComp.value = '';
   if (fSal) fSal.value = '';
   if (fPost) fPost.value = '';
-  if (fVerif) fVerif.checked = true;
+  if (sort) sort.value = 'newest';
 
-  document.querySelectorAll('.filter-pill[data-filter]').forEach(el => {
-    if (el.getAttribute('data-filter') === 'all') el.classList.add('active');
-    else el.classList.remove('active');
-  });
-
-  loadOpportunities();
+  syncQuickFilters();
+  if (reload) loadOpportunities();
 }
 
 function handleSortChange() {
@@ -890,14 +811,18 @@ function handleSortChange() {
   }
 }
 
-async function loadOpportunities() {
+let opportunitiesRequest = 0;
+
+async function loadOpportunities({ silent = false } = {}) {
   const container = document.getElementById('jobs-cards-list');
   if (!container) return;
 
-  container.innerHTML = `<div style="padding: 2.5rem; text-align: center; color: var(--text-secondary);">Loading verified opportunities...</div>`;
+  const request = ++opportunitiesRequest;
+  if (!silent) container.innerHTML = '<div class="loading-state">Loading verified opportunities...</div>';
 
   const params = new URLSearchParams();
   if (state.search.q) params.append('q', state.search.q);
+  if (state.search.title) params.append('title', state.search.title);
   if (state.search.location) params.append('location', state.search.location);
   if (state.search.type && state.search.type !== 'all') params.append('type', state.search.type);
   if (state.search.workMode) params.append('work_mode', state.search.workMode);
@@ -908,6 +833,7 @@ async function loadOpportunities() {
   if (state.search.hasSalary) params.append('has_salary', 'true');
   if (state.search.sortBy) params.append('sort_by', state.search.sortBy);
 
+  params.append('verified_only', 'true');
   params.append('limit', state.search.limit);
   params.append('page', state.search.page);
 
@@ -919,11 +845,15 @@ async function loadOpportunities() {
     const totalPages = parseInt(res.headers.get('X-Total-Pages') || '1', 10);
     const currentPage = parseInt(res.headers.get('X-Page') || '1', 10);
 
+    const items = await res.json();
+    if (request !== opportunitiesRequest) return;
+    if (state.search.page > Math.max(1, totalPages)) {
+      state.search.page = Math.max(1, totalPages);
+      return loadOpportunities({ silent });
+    }
     state.search.total = totalCount;
     state.search.totalPages = totalPages;
     state.search.page = currentPage;
-
-    const items = await res.json();
     state.currentOpportunities = Array.isArray(items) ? items : (items.items || []);
 
     const countNumEl = document.getElementById('results-count-num');
@@ -932,49 +862,15 @@ async function loadOpportunities() {
     renderOpportunityCards(container, state.currentOpportunities);
     renderPagination();
   } catch (err) {
+    if (request !== opportunitiesRequest || silent) return;
     console.error('Error loading opportunities:', err);
     container.innerHTML = `<div style="padding: 2rem; text-align: center; color: var(--danger);">Failed to load opportunities: ${escapeHtml(err.message)}</div>`;
   }
 }
 
 async function triggerFeedRefresh() {
-  const refreshBtns = [
-    document.getElementById('btn-home-refresh-jobs'),
-    document.getElementById('btn-refresh-feed')
-  ].filter(Boolean);
-
-  refreshBtns.forEach(btn => {
-    btn.disabled = true;
-    btn.innerHTML = '⏳ Checking channels...';
-  });
-
-  try {
-    showToast('Checking Telegram channels & feeds for new jobs posted today...');
-    const res = await fetchWithAuth('/api/opportunities/refresh', { method: 'POST' });
-    if (!res.ok) throw new Error('Refresh request failed');
-    const data = await res.json();
-    const rep = data.report || {};
-    const newCount = rep.saved || rep.new_added || rep.verified || 0;
-    
-    if (newCount > 0) {
-      showToast(`Success! Found and published ${newCount} new opportunities.`);
-    } else {
-      showToast('All sources up to date. Latest jobs are already loaded.');
-    }
-
-    // Reload both home feeds and main opportunity list
-    await loadHomeFeeds();
-    state.search.page = 1;
-    await executeSearch();
-  } catch (err) {
-    console.error('Error refreshing feed:', err);
-    showToast(`Refresh notice: ${err.message}`);
-  } finally {
-    refreshBtns.forEach(btn => {
-      btn.disabled = false;
-      btn.innerHTML = btn.id === 'btn-home-refresh-jobs' ? '🔄 Fetch Latest Jobs' : '🔄 Check for New Jobs';
-    });
-  }
+  if (state.activeTab === 'home') await loadHomeFeeds();
+  else if (state.activeTab === 'jobs') await loadOpportunities({ silent: true });
 }
 
 function renderOpportunityCards(container, items, showMatchScore = false) {
@@ -985,96 +881,58 @@ function renderOpportunityCards(container, items, showMatchScore = false) {
         <p style="font-size: 0.875rem; color: var(--text-secondary); margin-bottom: 1.25rem;">Try adjusting search terms, clearing location filters, or refreshing recent postings.</p>
         <div style="display: flex; justify-content: center; gap: 0.75rem;">
           <button class="btn btn-secondary btn-sm" onclick="resetAllFilters()">Reset Filters</button>
-          <button class="btn btn-outline btn-sm" onclick="triggerFeedRefresh()">Check for New Opportunities</button>
+          <button class="btn btn-outline btn-sm" onclick="triggerFeedRefresh()">Refresh listings</button>
         </div>
       </div>
     `;
     return;
   }
 
+  const dateFormat = new Intl.DateTimeFormat(undefined, { month: 'short', day: 'numeric', timeZone: 'UTC' });
+
   container.innerHTML = items.map(opp => {
+    const id = escapeHtml(opp.id);
     const isSaved = state.savedIds.has(opp.id);
-    const stipendOrSalary = opp.stipend || opp.salary || null;
-    const isVerified = (opp.verification_status === 'VERIFIED');
-    const deadlineStr = opp.deadline ? `Deadline: ${opp.deadline}` : 'Deadline not specified';
-    const postedStr = opp.posted_date ? `Posted ${opp.posted_date}` : 'Posted date not specified';
-    const companyDisplay = (opp.company && opp.company !== 'Unknown') ? opp.company : 'Not specified';
-    const workModeStr = opp.work_mode || (opp.remote ? 'Remote' : 'On-site');
-    const targetApplyUrl = opp.application_url || opp.apply_url || '#';
-    const matchScoreVal = opp.match_score ? Math.round(opp.match_score) : null;
+    const company = opp.company && opp.company !== 'Unknown' ? opp.company : 'Company undisclosed';
+    const initials = opp.company_initials || company.slice(0, 2).toUpperCase();
+    const workMode = opp.work_mode || (opp.remote ? 'Remote' : '');
+    const applyUrl = opp.application_url || opp.apply_url;
+    const metadata = [
+      opp.location !== 'Not Specified' ? opp.location : '',
+      formatOpportunityType(opp.opportunity_type),
+      workMode && !(opp.location || '').toLowerCase().includes(workMode.toLowerCase()) ? workMode : '',
+      opp.stipend || opp.salary
+    ].filter(Boolean);
+    const posted = opp.posted_date ? new Date(opp.posted_date) : null;
+    const deadline = opp.deadline ? new Date(opp.deadline) : null;
+    const dates = [
+      posted && !Number.isNaN(posted.valueOf()) ? `Posted ${dateFormat.format(posted)}` : '',
+      deadline && !Number.isNaN(deadline.valueOf()) ? `Apply by ${dateFormat.format(deadline)}` : ''
+    ].filter(Boolean);
 
     return `
-      <div class="opp-card" onclick="openDetailDrawer('${opp.id}')">
-        <div class="opp-card-main">
-          <div class="opp-company-row">
-            <span class="opp-company-name">${escapeHtml(companyDisplay)}</span>
-            ${isVerified ? `
-              <span class="badge-verified">
-                <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5"><polyline points="20 6 9 17 4 12"></polyline></svg>
-                Verified
-              </span>
-            ` : `
-              <span class="badge-status" style="font-size: 0.7rem; padding: 0.15rem 0.45rem;">Source Verified</span>
-            `}
+      <article class="opp-card listing-row">
+        <div class="listing-company-mark" aria-hidden="true">
+          ${opp.company_logo ? `<img src="${escapeHtml(opp.company_logo)}" alt="" class="opp-logo-thumb" loading="lazy" onerror="this.hidden=true; this.nextElementSibling.hidden=false;">` : ''}
+          <span class="opp-logo-fallback" ${opp.company_logo ? 'hidden' : ''}>${escapeHtml(initials)}</span>
+        </div>
+        <div class="listing-content">
+          <div class="listing-company">
+            <span>${escapeHtml(company)}</span>
+            ${opp.verification_status === 'VERIFIED' ? '<span class="listing-verified">Verified</span>' : ''}
           </div>
-
-          <h3 class="opp-title">${escapeHtml(opp.title)}</h3>
-
-          <div class="opp-meta-row">
-            <span class="meta-item">
-              <svg class="card-icon-svg" viewBox="0 0 24 24"><path d="M21 10c0 7-9 13-9 13s-9-6-9-13a9 9 0 0 1 18 0z"></path><circle cx="12" cy="10" r="3"></circle></svg>
-              ${escapeHtml(opp.location || 'Not specified')}
-            </span>
-            <span class="meta-dot-sep">&bull;</span>
-            <span class="meta-item">
-              <svg class="card-icon-svg" viewBox="0 0 24 24"><rect x="2" y="7" width="20" height="14" rx="2" ry="2"></rect><path d="M16 21V5a2 2 0 0 0-2-2h-4a2 2 0 0 0-2 2v16"></path></svg>
-              ${escapeHtml(formatOpportunityType(opp.opportunity_type))}
-            </span>
-            <span class="meta-dot-sep">&bull;</span>
-            <span class="meta-item">
-              <svg class="card-icon-svg" viewBox="0 0 24 24"><circle cx="12" cy="12" r="10"></circle><line x1="2" y1="12" x2="22" y2="12"></line><path d="M12 2a15.3 15.3 0 0 1 4 10 15.3 15.3 0 0 1-4 10 15.3 15.3 0 0 1-4-10 15.3 15.3 0 0 1 4-10z"></path></svg>
-              ${escapeHtml(workModeStr)}
-            </span>
-            ${stipendOrSalary ? `
-              <span class="meta-dot-sep">&bull;</span>
-              <span class="meta-item" style="font-weight: 600; color: #047857;">
-                <svg class="card-icon-svg" viewBox="0 0 24 24" style="color: #047857;"><line x1="12" y1="1" x2="12" y2="23"></line><path d="M17 5H9.5a3.5 3.5 0 0 0 0 7h5a3.5 3.5 0 0 1 0 7H6"></path></svg>
-                ${escapeHtml(stipendOrSalary)}
-              </span>
-            ` : ''}
-          </div>
-
-          <div class="opp-meta-row" style="font-size: 0.775rem; color: var(--text-muted); margin-top: 0.4rem;">
-            <span>
-              <svg class="card-icon-svg" viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="18" rx="2" ry="2"></rect><line x1="16" y1="2" x2="16" y2="6"></line><line x1="8" y1="2" x2="8" y2="6"></line><line x1="3" y1="10" x2="21" y2="10"></line></svg>
-              ${escapeHtml(postedStr)}
-            </span>
-            <span class="meta-dot-sep">&bull;</span>
-            <span style="color: var(--text-secondary);">
-              <svg class="card-icon-svg" viewBox="0 0 24 24"><circle cx="12" cy="12" r="10"></circle><polyline points="12 6 12 12 16 14"></polyline></svg>
-              ${escapeHtml(deadlineStr)}
-            </span>
-            ${matchScoreVal ? `
-              <span class="meta-dot-sep">&bull;</span>
-              <span style="font-weight: 600; color: var(--primary);">
-                ${matchScoreVal}% Match
-              </span>
-            ` : ''}
+          <h3><button type="button" class="listing-title" data-id="${id}" onclick="openDetailDrawer(this.dataset.id)">${escapeHtml(opp.title)}</button></h3>
+          <ul class="listing-meta">${metadata.map(value => `<li>${escapeHtml(value)}</li>`).join('')}</ul>
+          ${showMatchScore && opp.match_score ? `<span class="listing-match">${Math.round(opp.match_score)}% match</span>` : ''}
+        </div>
+        <div class="listing-actions">
+          <div class="listing-dates">${dates.map(value => `<span>${escapeHtml(value)}</span>`).join('')}</div>
+          <div>
+            <button class="btn btn-secondary btn-sm" type="button" data-id="${id}" onclick="toggleBookmark(this.dataset.id)" aria-pressed="${isSaved}">${isSaved ? 'Saved' : 'Save'}</button>
+            ${applyUrl ? `<a href="${escapeHtml(applyUrl)}" target="_blank" rel="noopener noreferrer" class="btn btn-primary btn-sm">Apply <span aria-hidden="true">↗</span></a>` : ''}
           </div>
         </div>
-
-        <div class="opp-card-actions">
-          <div class="opp-card-actions-row">
-            <button class="btn btn-secondary btn-sm" onclick="event.stopPropagation(); toggleBookmark('${opp.id}')">
-              ${isSaved ? 'Saved' : 'Save'}
-            </button>
-            <a href="${escapeHtml(targetApplyUrl)}" target="_blank" rel="noopener noreferrer" class="btn btn-primary btn-sm" onclick="event.stopPropagation();">
-              Apply Now &rarr;
-            </a>
-          </div>
-        </div>
-      </div>
-    `;
+      </article>`;
   }).join('');
 }
 
@@ -1131,50 +989,6 @@ function changePage(newPage) {
     loadOpportunities();
     window.scrollTo({ top: 150, behavior: 'smooth' });
   }
-}
-
-function resetAllFilters(reload = true) {
-  state.search = {
-    q: '',
-    location: '',
-    type: 'all',
-    workMode: '',
-    experience: '',
-    skills: '',
-    company: '',
-    postedWithinDays: '',
-    hasSalary: false,
-    verifiedOnly: true,
-    sortBy: 'newest',
-    page: 1,
-    limit: 15,
-    total: 0,
-    totalPages: 1
-  };
-
-  const qInput = document.getElementById('search-query-input');
-  const locInput = document.getElementById('search-location-input');
-  const skillInput = document.getElementById('sidebar-skill-input');
-  const compInput = document.getElementById('sidebar-company-input');
-  const dateSel = document.getElementById('sidebar-date-select');
-  const salCheck = document.getElementById('sidebar-has-salary');
-  const verifCheck = document.getElementById('sidebar-verified-only');
-
-  if (qInput) qInput.value = '';
-  if (locInput) locInput.value = '';
-  if (skillInput) skillInput.value = '';
-  if (compInput) compInput.value = '';
-  if (dateSel) dateSel.value = '';
-  if (salCheck) salCheck.checked = false;
-  if (verifCheck) verifCheck.checked = true;
-
-  document.querySelectorAll('.sidebar-filter-type, .sidebar-filter-mode, .sidebar-filter-exp').forEach(el => el.checked = false);
-  document.querySelectorAll('.filter-pill').forEach(el => {
-    el.classList.remove('active');
-    if (el.getAttribute('data-filter') === 'all') el.classList.add('active');
-  });
-
-  if (reload) loadOpportunities();
 }
 
 // ==========================================================================
@@ -1248,6 +1062,11 @@ async function loadRecommendations() {
 // ==========================================================================
 
 async function loadSavedIds() {
+  if (!state.user) {
+    state.savedIds.clear();
+    updateSavedBadges();
+    return;
+  }
   try {
     const res = await fetchWithAuth('/api/opportunities/saved/ids');
     if (res.ok) {
@@ -1268,6 +1087,10 @@ function updateSavedBadges() {
 }
 
 async function toggleBookmark(oppId) {
+  if (!state.user) {
+    showAuthModal('login');
+    return;
+  }
   const isSaved = state.savedIds.has(oppId);
   try {
     if (isSaved) {
@@ -1275,12 +1098,16 @@ async function toggleBookmark(oppId) {
       if (res.ok) {
         state.savedIds.delete(oppId);
         showToast('Removed from Saved.');
+      } else {
+        await safeApiResponse(res);
       }
     } else {
       const res = await fetchWithAuth(`/api/opportunities/${oppId}/save`, { method: 'POST' });
       if (res.ok) {
         state.savedIds.add(oppId);
         showToast('Saved to bookmarks.');
+      } else {
+        await safeApiResponse(res);
       }
     }
     updateSavedBadges();
@@ -1291,7 +1118,7 @@ async function toggleBookmark(oppId) {
       await loadSavedOpportunities();
     }
   } catch (err) {
-    console.error('Error toggling bookmark:', err);
+    showToast(err.message || 'Could not update this bookmark.');
   }
 }
 
@@ -1358,7 +1185,15 @@ async function openDetailDrawer(oppId) {
   state.activeDetailOpp = opp;
 
   document.getElementById('drawer-opp-title').textContent = opp.title || 'Opportunity Title';
-  document.getElementById('drawer-opp-company').textContent = opp.company || 'Hiring Company';
+  const drawerCompanyEl = document.getElementById('drawer-opp-company');
+  const dCompany = opp.company || 'Not specified';
+  const dInitials = opp.company_initials || (dCompany !== 'Not specified' ? dCompany.substring(0, 2).toUpperCase() : 'IP');
+  drawerCompanyEl.innerHTML = `
+    <span style="display: inline-flex; align-items: center; gap: 0.5rem; margin-top: 0.25rem;">
+      ${opp.company_logo ? `<img src="${escapeHtml(opp.company_logo)}" alt="${escapeHtml(dCompany)}" class="opp-logo-thumb" style="width: 24px; height: 24px;" onerror="this.style.display='none';">` : ''}
+      <span>${escapeHtml(dCompany)}</span>
+    </span>
+  `;
 
   const bodyEl = document.getElementById('drawer-opp-body');
   const skills = Array.isArray(opp.skills) ? opp.skills : [];
@@ -1584,11 +1419,12 @@ async function loadApplications() {
         <td><strong>${escapeHtml(app.company || 'Unknown')}</strong></td>
         <td>${escapeHtml(app.role || 'Role')}</td>
         <td>
-          <select class="select-dropdown" style="padding: 0.2rem 0.5rem; font-size: 0.75rem;" onchange="updateAppStatus('${app.id}', this.value)">
+          <select class="select-dropdown" aria-label="Application status" data-app-id="${escapeHtml(app.id)}" style="padding: 0.2rem 0.5rem; font-size: 0.75rem;" onchange="updateAppStatus(this.dataset.appId, this.value)">
+            <option value="Saved" ${app.status === 'Saved' ? 'selected' : ''}>Saved</option>
             <option value="Applied" ${app.status === 'Applied' ? 'selected' : ''}>Applied</option>
             <option value="Under Review" ${app.status === 'Under Review' ? 'selected' : ''}>Under Review</option>
-            <option value="Interview" ${app.status === 'Interview' ? 'selected' : ''}>Interview</option>
-            <option value="Offer" ${app.status === 'Offer' ? 'selected' : ''}>Offer</option>
+            <option value="Interview" ${app.status === 'Interview' || app.status === 'Interviewing' ? 'selected' : ''}>Interview</option>
+            <option value="Offer" ${app.status === 'Offer' || app.status === 'Offered' ? 'selected' : ''}>Offer</option>
             <option value="Rejected" ${app.status === 'Rejected' ? 'selected' : ''}>Rejected</option>
             <option value="Withdrawn" ${app.status === 'Withdrawn' ? 'selected' : ''}>Withdrawn</option>
           </select>
@@ -1596,7 +1432,7 @@ async function loadApplications() {
         <td>${escapeHtml(app.applied_date || 'Recent')}</td>
         <td><span style="color: var(--text-secondary);">${escapeHtml(app.notes || '-')}</span></td>
         <td>
-          <button class="btn btn-sm btn-secondary" onclick="deleteApplication('${app.id}')" style="color: var(--danger);">Delete</button>
+          <button class="btn btn-sm btn-secondary" data-app-id="${escapeHtml(app.id)}" onclick="deleteApplication(this.dataset.appId)" style="color: var(--danger);">Delete</button>
         </td>
       </tr>
     `).join('');
@@ -1629,7 +1465,7 @@ async function handleAddAppSubmit(event) {
       body: JSON.stringify({ company, role, status: statusVal, notes })
     });
 
-    if (!res.ok) throw new Error('Failed to create application');
+    await safeApiResponse(res);
 
     closeAddAppModal();
     showToast('Application logged successfully.');
@@ -1646,9 +1482,11 @@ async function updateAppStatus(appId, newStatus) {
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ status: newStatus })
     });
-    if (res.ok) showToast(`Status updated to ${newStatus}`);
+    await safeApiResponse(res);
+    showToast("Application status updated.");
   } catch (e) {
-    console.warn('Error updating status:', e);
+    showToast(e.message || 'Could not update status.');
+    await loadApplications();
   }
 }
 
@@ -1656,12 +1494,11 @@ async function deleteApplication(appId) {
   if (!confirm('Remove this application record?')) return;
   try {
     const res = await fetchWithAuth(`/api/applications/${appId}`, { method: 'DELETE' });
-    if (res.ok) {
-      showToast('Application record removed.');
-      loadApplications();
-    }
+    await safeApiResponse(res);
+    showToast('Application removed.');
+    await loadApplications();
   } catch (e) {
-    console.warn('Error deleting application:', e);
+    showToast(e.message || 'Could not remove application.');
   }
 }
 
@@ -1742,11 +1579,10 @@ async function handleProfileSave(event) {
       })
     });
 
-    if (!res.ok) throw new Error('Failed to update profile');
+    await safeApiResponse(res);
 
     if (state.user) {
       state.user.name = name;
-      localStorage.setItem('internpilot_user', JSON.stringify(state.user));
       updateUserInterface();
     }
 
@@ -1757,10 +1593,10 @@ async function handleProfileSave(event) {
   }
 }
 
-async function uploadResume() {
+async function uploadResume(event) {
   const fileInput = document.getElementById('resume-file-input');
   const statusEl = document.getElementById('resume-upload-status');
-  const uploadBtn = event?.target?.tagName === 'BUTTON' ? event.target : document.querySelector("button[onclick='uploadResume()']");
+  const uploadBtn = event?.currentTarget;
 
   if (!fileInput || !fileInput.files || fileInput.files.length === 0) {
     showToast('Please select a PDF file.');
@@ -1768,6 +1604,10 @@ async function uploadResume() {
   }
 
   const file = fileInput.files[0];
+  if (file.size === 0 || file.size > 10 * 1024 * 1024) {
+    showToast('Choose a PDF larger than zero bytes and no larger than 10 MB.');
+    return;
+  }
   if (!file.name.toLowerCase().endsWith('.pdf')) {
     showToast('Only PDF files are supported.');
     return;
@@ -2776,7 +2616,7 @@ async function approveOpportunitySingle(oppId) {
     const res = await fetchWithAuth(`/api/admin/opportunities/${oppId}/approve`, { method: 'POST' });
     const data = await res.json();
     if (!res.ok) throw new Error(data.message || data.detail || 'Approval failed');
-    showToast('Opportunity approved for public feed.');
+    showToast(data.message);
     loadAdminOpportunities(adminOppPageState.page);
     loadAdminDashboard();
   } catch (e) {
@@ -2793,7 +2633,7 @@ async function verifyOpportunitySingle(oppId) {
     });
     const data = await res.json();
     if (!res.ok) throw new Error(data.message || data.detail || 'Verification failed');
-    showToast('Opportunity marked as VERIFIED.');
+    showToast(data.message);
     loadAdminOpportunities(adminOppPageState.page);
     loadAdminDashboard();
   } catch (e) {
@@ -3082,11 +2922,11 @@ async function verifyOpportunityAdmin(oppId) {
     const res = await fetchWithAuth(`/api/admin/verify/${oppId}`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ method: 'ADMIN_MANUAL_REVIEW', notes: 'Manually approved by Debasis Behera' })
+      body: JSON.stringify({ method: 'ADMIN_MANUAL_REVIEW', notes: 'Reviewed by an administrator' })
     });
     const data = await res.json();
     if (!res.ok) throw new Error(data.message || 'Verification failed');
-    showToast('Opportunity verified and published successfully.');
+    showToast(data.message);
     loadAdminVerificationQueue();
     loadAdminDashboard();
   } catch (e) {
@@ -3244,11 +3084,14 @@ async function triggerIngestionAll() {
   const t4 = setTimeout(() => renderIngestionStages('VERIFYING'), 1500);
 
   try {
-    const res = await fetchWithAuth('/api/admin/sources/ingest-all', { method: 'POST' });
+    const res = await fetchWithAuth('/api/opportunities/refresh', { method: 'POST' });
     clearTimeout(t1); clearTimeout(t2); clearTimeout(t3); clearTimeout(t4);
 
     const data = await res.json();
-    if (res.ok && data.status === 'success') {
+    if (res.ok && data.status === 'running') {
+      renderIngestionStages('RUNNING');
+      showToast('A source sync is already running.');
+    } else if (res.ok && ['success', 'partial'].includes(data.status)) {
       const rep = data.report || {};
       renderIngestionStages('COMPLETE', null, {
         found: rep.found !== undefined ? rep.found : (rep.collected || 0),
@@ -3259,9 +3102,9 @@ async function triggerIngestionAll() {
         pending: rep.pending !== undefined ? rep.pending : (rep.pending_review || 0),
         verified: rep.verified !== undefined ? rep.verified : (rep.new_added || 0)
       });
-      showToast(`Multi-source ingestion complete!`);
+      showToast(data.status === 'partial' ? 'Sync finished with source errors.' : 'Source sync complete.');
     } else {
-      const errMsg = data.message || data.error || 'Ingestion failed';
+      const errMsg = data.detail || data.message || data.error || 'Ingestion failed';
       renderIngestionStages('VERIFYING', errMsg);
       showToast('Error: ' + errMsg);
     }
@@ -3272,6 +3115,7 @@ async function triggerIngestionAll() {
   } finally {
     loadAdminSources();
     loadAdminDashboard();
+    loadAdminSyncStatus();
   }
 }
 
@@ -3853,7 +3697,18 @@ function showAuthModal(mode = 'login') {
     confirmPwGroup.style.display = (mode === 'register') ? 'block' : 'none';
   }
 
+  const registering = mode === 'register';
+  const name = document.getElementById('auth-name');
+  const password = document.getElementById('auth-password');
+  document.getElementById('auth-name-group').hidden = !registering;
+  document.getElementById('auth-password-help').hidden = !registering;
+  document.getElementById('auth-error-msg').style.display = 'none';
+  name.required = registering;
+  password.minLength = registering ? 12 : 1;
+  password.autocomplete = registering ? 'new-password' : 'current-password';
+  document.getElementById('auth-confirm-password').required = registering;
   if (modal) modal.style.display = 'flex';
+  googleSignInSetup ??= setupGoogleSignIn();
 }
 
 function closeAuthModal() {
@@ -3867,176 +3722,180 @@ function toggleAuthMode() {
 
 async function handleAuthSubmit(event) {
   event.preventDefault();
+  const registering = authMode === 'register';
   const email = document.getElementById('auth-email').value.trim();
   const password = document.getElementById('auth-password').value;
-  const confirmPw = document.getElementById('auth-confirm-password')?.value || '';
-  const errEl = document.getElementById('auth-error-msg');
-  const submitBtn = document.getElementById('auth-submit-btn');
-  if (errEl) errEl.style.display = 'none';
+  const confirmation = document.getElementById('auth-confirm-password').value;
+  const name = document.getElementById('auth-name').value.trim();
+  const submit = document.getElementById('auth-submit-btn');
+  document.getElementById('auth-error-msg').style.display = 'none';
 
-  if (!email || !password) {
-    if (errEl) {
-      errEl.textContent = 'Please provide both email address and password.';
-      errEl.style.display = 'block';
-    }
-    return;
+  if (registering && name.length < 2) return showAuthError('Enter your full name.');
+  if (new TextEncoder().encode(password).length > 72) return showAuthError('Use a password of at most 72 UTF-8 bytes.');
+  if (registering && (!password.trim() || password !== confirmation)) {
+    return showAuthError(password.trim() ? 'Passwords do not match.' : 'Enter a password containing text.');
   }
 
-  if (authMode === 'register' && password !== confirmPw) {
-    if (errEl) {
-      errEl.textContent = 'Passwords do not match. Please verify and try again.';
-      errEl.style.display = 'block';
-    }
-    return;
-  }
-
-  const originalBtnText = submitBtn ? submitBtn.textContent : 'Submit';
-  if (submitBtn) {
-    submitBtn.disabled = true;
-    submitBtn.textContent = authMode === 'login' ? 'Signing in...' : 'Creating account...';
-  }
-
+  submit.disabled = true;
+  const originalLabel = submit.textContent;
+  submit.textContent = registering ? 'Creating account...' : 'Signing in...';
   try {
-    const endpoint = authMode === 'login' ? '/api/auth/login' : '/api/auth/register';
-    const bodyPayload = authMode === 'login' 
-      ? { email, password }
-      : { email, password, name: email.split('@')[0], confirm_password: confirmPw };
-
-    const res = await fetch(endpoint, {
+    const response = await fetch(registering ? '/api/auth/register' : '/api/auth/login', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify(bodyPayload)
+      body: JSON.stringify(registering ? { email, name, password, confirm_password: confirmation } : { email, password })
     });
-
-    if (!res.ok) {
-      let errMsg = 'Authentication failed';
-      try {
-        const err = await res.json();
-        errMsg = err.detail || err.message || errMsg;
-      } catch (parseErr) {
-        const text = await res.text();
-        errMsg = text.replace(/<[^>]*>/g, '').trim().substring(0, 120) || `Server error (${res.status})`;
-      }
-      throw new Error(errMsg);
-    }
-
-
-    const data = await res.json();
-    state.token = data.access_token;
-    state.user = {
-      id: data.user.id,
-      email: data.user.email,
-      name: data.user.email.split('@')[0],
-      role: data.user.role
-    };
-    localStorage.setItem('internpilot_token', state.token);
-    localStorage.setItem('internpilot_user', JSON.stringify(state.user));
-
-    closeAuthModal();
-    updateUserInterface();
-    await loadSavedIds();
-    showToast(authMode === 'login' ? 'Signed in successfully.' : 'Account created.');
-    
-    // If user just registered, launch progressive onboarding
-    if (authMode === 'register') {
-      switchTab('onboarding');
-      nextOnboardingStep(1);
-    } else {
-      executeSearch();
-      loadHomeFeeds();
-      if (data.user.role === 'ADMIN') {
-        switchTab('admin');
-      }
-    }
-
-  } catch (err) {
-    if (errEl) {
-      errEl.textContent = err.message;
-      errEl.style.display = 'block';
-    }
+    const data = await response.json();
+    if (!response.ok) throw new Error(authErrorMessage(data, 'Sign-in failed.'));
+    await finishSignIn(data);
+  } catch (error) {
+    showAuthError(error.message);
   } finally {
-    if (submitBtn) {
-      submitBtn.disabled = false;
-      submitBtn.textContent = originalBtnText;
-    }
+    submit.disabled = false;
+    submit.textContent = originalLabel;
   }
 }
 
-async function handleGoogleSignIn() {
-  const errEl = document.getElementById('auth-error-msg');
-  if (errEl) errEl.style.display = 'none';
+function initializePasswordRecovery() {
+  const dialog = document.getElementById('password-recovery');
+  const form = document.getElementById('recovery-form');
+  const link = document.getElementById('recovery-link');
+  const email = document.getElementById('recovery-email');
+  const password = document.getElementById('recovery-password');
+  const confirmation = document.getElementById('recovery-confirm');
+  const status = document.getElementById('recovery-status');
+  const submit = document.getElementById('recovery-submit');
+  let token = new URLSearchParams(location.hash.slice(1)).get('reset');
+  if (token) history.replaceState(history.state, '', location.pathname + location.search);
 
-  // Prompt student or admin for their Google email address
-  const googleEmail = prompt('Sign in with Google - Enter your Google email:', 'debasis229@gmail.com');
-  if (!googleEmail || !googleEmail.trim()) return;
+  function openRecovery(withToken) {
+    form.reset();
+    status.textContent = '';
+    document.getElementById('recovery-title').textContent = withToken ? 'Choose a new password' : 'Reset your password';
+    document.getElementById('recovery-email-row').hidden = withToken;
+    document.getElementById('recovery-password-rows').hidden = !withToken;
+    email.required = !withToken;
+    password.required = confirmation.required = withToken;
+    email.value = withToken ? '' : document.getElementById('auth-email').value;
+    submit.textContent = withToken ? 'Update password' : 'Send recovery link';
+    dialog.showModal();
+  }
 
-  const email = googleEmail.trim().toLowerCase();
+  document.getElementById('recovery-close').addEventListener('click', () => dialog.close());
+  link.addEventListener('click', () => {
+    token = null;
+    openRecovery(false);
+  });
+  form.addEventListener('submit', async event => {
+    event.preventDefault();
+    if (token && (password.value !== confirmation.value || new TextEncoder().encode(password.value).length > 72)) {
+      status.textContent = 'Use matching passwords of 12 characters or more and at most 72 UTF-8 bytes.';
+      return;
+    }
+    submit.disabled = true;
+    try {
+      const response = await fetch(token ? '/api/auth/reset-password' : '/api/auth/forgot-password', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(token
+          ? { token, password: password.value, confirm_password: confirmation.value }
+          : { email: email.value.trim() })
+      });
+      const data = await safeApiResponse(response);
+      if (token) {
+        state.user = null;
+        state.savedIds.clear();
+        token = null;
+        form.reset();
+        updateUserInterface();
+        dialog.close();
+        showAuthModal('login');
+        showToast('Password updated. Sign in with your new password.');
+      } else {
+        status.textContent = data.message;
+      }
+    } catch (error) {
+      status.textContent = error.message;
+    } finally {
+      submit.disabled = false;
+    }
+  });
+
+  if (token) openRecovery(true);
+  fetch('/api/auth/password-recovery/config')
+    .then(response => response.ok ? response.json() : {})
+    .then(config => { link.hidden = !config.available; })
+    .catch(() => {});
+}
+
+let googleSignInSetup;
+
+async function setupGoogleSignIn() {
+  const container = document.getElementById('auth-google');
+  if (!container) return;
   try {
-    const res = await fetch('/api/auth/google', {
+    const response = await fetch('/api/auth/google/config');
+    if (!response.ok) return;
+    const { client_id: clientId } = await response.json();
+    if (!clientId) return;
+
+    await new Promise((resolve, reject) => {
+      const script = document.createElement('script');
+      script.src = 'https://accounts.google.com/gsi/client';
+      script.async = true;
+      script.onload = resolve;
+      script.onerror = reject;
+      document.head.append(script);
+    });
+    window.google.accounts.id.initialize({ client_id: clientId, callback: handleGoogleSignIn });
+    window.google.accounts.id.renderButton(container, { theme: 'outline', size: 'large' });
+    container.hidden = false;
+  } catch (error) {
+    console.warn('Google sign-in could not load:', error);
+  }
+}
+
+async function handleGoogleSignIn({ credential }) {
+  try {
+    const response = await fetch('/api/auth/google', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ email: email, name: email.split('@')[0] })
+      body: JSON.stringify({ credential })
     });
-
-    if (!res.ok) {
-      let errMsg = 'Google sign-in failed';
-      try {
-        const err = await res.json();
-        errMsg = err.detail || err.message || errMsg;
-      } catch (parseErr) {
-        const text = await res.text();
-        errMsg = text.replace(/<[^>]*>/g, '').trim().substring(0, 120) || `Server error (${res.status})`;
-      }
-      throw new Error(errMsg);
-    }
-
-
-    const data = await res.json();
-    state.token = data.access_token;
-    state.user = {
-      id: data.user.id,
-      email: data.user.email,
-      name: data.user.name || email.split('@')[0],
-      role: data.user.role,
-      is_onboarded: data.user.is_onboarded,
-      is_new_user: data.is_new_user
-    };
-    localStorage.setItem('internpilot_token', state.token);
-    localStorage.setItem('internpilot_user', JSON.stringify(state.user));
-
-    closeAuthModal();
-    updateUserInterface();
-    await loadSavedIds();
-    showToast(`Signed in with Google as ${data.user.email}`);
-
-    // If first-time user, immediately route to profile onboarding
-    if (data.is_new_user || !data.user.is_onboarded) {
-      startOnboardingWizard();
-    } else {
-      executeSearch();
-      loadHomeFeeds();
-      if (data.user.role === 'ADMIN') {
-        switchTab('admin');
-      }
-    }
-  } catch (err) {
-    if (errEl) {
-      errEl.textContent = err.message;
-      errEl.style.display = 'block';
-    } else {
-      showToast(err.message);
-    }
+    const data = await response.json();
+    if (!response.ok) throw new Error(authErrorMessage(data, 'Google sign-in failed.'));
+    await finishSignIn(data);
+  } catch (error) {
+    showAuthError(error.message);
   }
 }
 
-function fillAdminCredentials() {
-  setAuthMode('login');
-  const emailInput = document.getElementById('auth-email');
-  const passwordInput = document.getElementById('auth-password');
-  if (emailInput) emailInput.value = 'admin@careerhub.local';
-  if (passwordInput) passwordInput.value = 'CareerHubAdmin2026!';
-  const errEl = document.getElementById('auth-error-msg');
-  if (errEl) errEl.style.display = 'none';
+function authErrorMessage(data, fallback) {
+  if (Array.isArray(data.detail)) {
+    const fields = { name: 'Full name', email: 'Email', password: 'Password', confirm_password: 'Confirm password' };
+    return data.detail.map(({ loc, msg }) => {
+      const field = fields[loc?.at(-1)];
+      return field ? field + ' - ' + msg.replace(/^Value error, /, '') : msg;
+    }).join(' ');
+  }
+  return data.detail || fallback;
+}
+
+function showAuthError(message) {
+  const error = document.getElementById('auth-error-msg');
+  error.textContent = message;
+  error.style.display = 'block';
+}
+
+async function finishSignIn(data) {
+  state.user = data.user;
+  closeAuthModal();
+  updateUserInterface();
+  await loadSavedIds();
+  showToast(data.is_new_user ? 'Account created.' : 'Signed in.');
+  if (data.user.role === 'ADMIN') switchTab('admin');
+  else if (!data.user.is_onboarded) startOnboardingWizard();
+  else switchTab(state.activeTab);
 }
 
 // ==========================================================================
@@ -4063,7 +3922,7 @@ async function loadAdminSyncStatus() {
   }
 
   try {
-    const res = await fetchWithAuth('/api/opportunities/sync/status');
+    const res = await fetchWithAuth('/api/opportunities/sync/admin-status');
     if (!res.ok) throw new Error('Failed to load scheduler status');
     const data = await res.json();
 
@@ -4092,7 +3951,7 @@ async function loadAdminSyncStatus() {
 
     if (lastCountEl) {
       const rep = data.last_run_result || {};
-      const newJobs = rep.saved || rep.new_added || rep.verified || 0;
+      const newJobs = rep.published ?? rep.verified ?? 0;
       lastCountEl.textContent = `${newJobs} new jobs`;
     }
 
@@ -4104,10 +3963,11 @@ async function loadAdminSyncStatus() {
         historyBody.innerHTML = history.map(h => {
           const timeStr = h.timestamp ? new Date(h.timestamp).toUTCString().replace('GMT', 'UTC') : '-';
           const isOk = h.status === 'success';
+          const partial = h.status === 'partial';
           const statusBadge = isOk 
             ? `<span class="badge-status active" style="background:#f0fdf4;color:#15803d;border:1px solid #86efac;">SUCCESS</span>`
-            : `<span class="badge-status failed" style="background:#fef2f2;color:#b91c1c;border:1px solid #fca5a5;">ERROR</span>`;
-          const sources = (h.sources || []).join(', ') || 'Telegram, RSS, Feeds';
+            : `<span class="badge-status failed" style="background:#fef2f2;color:#b91c1c;border:1px solid #fca5a5;">${partial ? 'PARTIAL' : 'ERROR'}</span>`;
+          const sources = (h.sources || []).join(', ') || '—';
           const details = isOk ? `Found ${h.found || 0}, Saved ${h.saved || 0}` : (h.error || 'Pipeline warning');
           return `
             <tr>
@@ -4130,58 +3990,43 @@ async function loadAdminSyncStatus() {
   }
 }
 
-let lastKnownTotalOpportunities = null;
-
 function startLiveFeedWatcher() {
+  let lastSync = null;
+  let pending = false;
+
   async function checkLiveUpdates() {
+    if (document.hidden || pending) return;
+    pending = true;
+    const statusLabels = document.querySelectorAll('[data-feed-status]');
+    const lastTimes = document.querySelectorAll('[data-feed-time]');
     try {
-      const res = await fetch('/api/opportunities/sync/status');
-      if (res.ok) {
-        const data = await res.json();
-        const banner = document.getElementById('live-sync-banner');
-        const statusText = document.getElementById('live-sync-status-text');
-        const lastTime = document.getElementById('live-sync-last-time');
-        const newPill = document.getElementById('live-sync-new-pill');
-
-        if (banner && statusText) {
-          if (data.is_ingesting) {
-            statusText.textContent = '⚡ Ingesting live jobs from Telegram & Feeds...';
-          } else {
-            statusText.textContent = `Live Ingestion Active • Auto-syncs every ${data.interval_minutes || 20}m`;
-          }
-        }
-
-        if (lastTime && data.last_run_time) {
-          const d = new Date(data.last_run_time);
-          lastTime.textContent = `(Last sync: ${d.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })})`;
-        }
-
-        const statsRes = await fetch('/api/opportunities/stats');
-        if (statsRes.ok) {
-          const stats = await statsRes.json();
-          const currentTotal = stats.total_active || stats.total || 0;
-          if (lastKnownTotalOpportunities !== null && currentTotal > lastKnownTotalOpportunities) {
-            const added = currentTotal - lastKnownTotalOpportunities;
-            if (newPill) {
-              newPill.style.display = 'inline-block';
-              newPill.textContent = `+${added} NEW JOBS POSTED`;
-            }
-            showToast(`⚡ ${added} new jobs just fetched and published!`);
-            // Refresh visible feeds
-            if (state.currentTab === 'home') loadHomeFeeds();
-            else if (state.currentTab === 'jobs') executeSearch();
-          }
-          lastKnownTotalOpportunities = currentTotal;
-        }
+      const response = await fetch('/api/opportunities/sync/status', { cache: 'no-store' });
+      if (!response.ok) throw new Error('Sync status unavailable');
+      const data = await response.json();
+      let message = 'Automatic source checks are paused';
+      if (data.is_ingesting) message = 'Checking job sources…';
+      else if (data.last_error) message = 'Some job sources could not be refreshed';
+      else if (data.active) message = `Automatic source checks every ${data.interval_minutes} minutes`;
+      statusLabels.forEach(label => { label.textContent = message; });
+      lastTimes.forEach(label => {
+        label.textContent = data.last_run_time
+          ? `Last check ${new Date(data.last_run_time).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}`
+          : '';
+      });
+      if (data.last_run_time && data.last_run_time !== lastSync) {
+        await triggerFeedRefresh();
       }
-    } catch (e) {
-      // Non-fatal
+      lastSync = data.last_run_time;
+    } catch (error) {
+      statusLabels.forEach(label => { label.textContent = 'Sync status is temporarily unavailable'; });
+    } finally {
+      pending = false;
     }
   }
 
-  // Poll for updates every 45 seconds
   checkLiveUpdates();
   setInterval(checkLiveUpdates, 45000);
+  document.addEventListener('visibilitychange', checkLiveUpdates);
 }
 
 // ==========================================================================

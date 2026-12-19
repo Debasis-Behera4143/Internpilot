@@ -51,10 +51,11 @@ If you prefer to configure the service manually in the Render dashboard:
 | `DEBUG` | `False` | Disables debug reloading |
 | `HOST` | `0.0.0.0` | Binds to all network interfaces |
 | `JWT_SECRET_KEY` | *(Click "Generate" or enter 32+ characters)* | JWT token signing key |
-| `ADMIN_EMAIL` | `admin@example.com` | Default admin login |
-| `ADMIN_PASSWORD` | *(Set your secure admin password)* | Default admin password |
+| `ADMIN_EMAIL`, `ADMIN_PASSWORD` | Set before first launch | Initial admin account. Use a unique password with 16 or more characters and at most 72 UTF-8 bytes. |
+| `GOOGLE_CLIENT_ID` | Optional web client ID | Enable student Google sign-in for your authorized web origin. |
+| `TELEGRAM_WEBHOOK_SECRET` | Optional shared secret | Enable the webhook and configure the forwarder to send the same value in the `X-Telegram-Bot-Api-Secret-Token` header. |
 | `AUTO_INGEST_ON_STARTUP` | `True` | Runs opportunity aggregator on start |
-| `ENABLE_SAMPLE_FALLBACK` | `True` | Ensures immediate job availability |
+| `ENABLE_SAMPLE_FALLBACK` | `False` | Keeps preview data off production listings |
 
 5. Under **Health Check Path**, enter:
    `/api/health`
@@ -63,10 +64,12 @@ If you prefer to configure the service manually in the Render dashboard:
 
 ---
 
-## 💡 Important Tips for Render Free Tier
+## Durable storage for production
 
-1. **Worker Threads**: Render's free tier has 512MB RAM. Using `-w 1` (`gunicorn -w 1 -k uvicorn.workers.UvicornWorker ...`) keeps memory usage well under the limit while handling async FastAPI requests effortlessly.
-2. **Free Tier Cold Starts**: On the free tier, Render puts web services to sleep after 15 minutes of inactivity. When you visit your URL after dormancy, it may take 30–50 seconds to spin back up.
-3. **Persistent SQLite / Disk (Optional)**: On the free tier, files written to `./data` persist between requests while running, but reset on redeployments. If you want permanent database storage across redeploys, either:
-   - Add a persistent Render Disk mounted at `/data` (available on Starter plan), or
-   - Point `DATABASE_URL` to Render's free PostgreSQL instance.
+Attach a persistent disk to the web service and set DATA_DIR to the absolute mount path, for example /var/data. By default the SQLite database, resumes, listing snapshot, and collector checkpoints all live in that directory. Stop writes before migrating existing data, then copy the data into the mounted directory and verify account login and resume downloads. Leave DATABASE_URL and the individual file path overrides unset when using the mounted SQLite layout. The Free preview uses ephemeral storage. [Render persistent disks](https://render.com/docs/disks)
+
+### Password recovery
+
+Set PASSWORD_RESET_ORIGIN to the deployed app's HTTPS origin and configure SMTP_HOST, SMTP_PORT, SMTP_FROM and, when required, SMTP_USERNAME and SMTP_PASSWORD. Port 465 uses implicit TLS. Other ports require STARTTLS. Recovery links expire after 20 minutes and are single use. The form serves local student accounts. Google accounts recover through Google, and administrators follow the deployment operator's account recovery procedure.
+
+Render Free web services block outbound SMTP on ports 25, 465 and 587. If your provider offers STARTTLS on port 2525, set SMTP_PORT=2525 for a Free preview. Render Free also discards local SQLite and uploaded resumes on restart, redeploy, or spin-down. Use durable storage for production accounts and uploads. [Render Free service limitations](https://render.com/docs/free) and [Render SMTP guidance](https://render.com/articles/can-i-send-email-over-smtp-from-render).

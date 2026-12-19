@@ -7,6 +7,7 @@ hierarchical signals without accidentally merging distinct roles at the same com
 import re
 import difflib
 from typing import List, Tuple, Set, Optional
+from datetime import date
 from backend.models.opportunity import Opportunity
 from backend.collectors.normalizer import normalize_url, normalize_company, clean_whitespace
 from backend.utils.logger import get_logger
@@ -68,6 +69,13 @@ def is_duplicate(opp_a: Opportunity, opp_b: Opportunity) -> Tuple[bool, Optional
         parsed_src = src_a.split("?")[0].rstrip("/")
         if parsed_src.count("/") >= 3:
             return (True, "exact_source_url")
+
+    # A Greenhouse board can advertise distinct requisitions with identical titles.
+    board_a = opp_a.source_name or ""
+    board_b = opp_b.source_name or ""
+    if (board_a.startswith("https://boards-api.greenhouse.io/")
+            or board_b.startswith("https://boards-api.greenhouse.io/")):
+        return (False, None)
 
     # Priority 3: Same normalized company + title similarity
     comp_a = normalize_company(opp_a.company).lower()
@@ -133,11 +141,16 @@ def merge_opportunity_records(primary: Opportunity, secondary: Opportunity) -> O
                     source_names.add(clean)
     merged_source_name = ", ".join(sorted(source_names)) if source_names else getattr(primary, "source_name", None)
 
+    for source_name in (primary.source_name, secondary.source_name):
+        if (source_name or "").startswith("https://boards-api.greenhouse.io/"):
+            merged_source_name = source_name
+            break
+
     # Retain all known source URLs
     source_urls = set()
     for su in (primary.source_url, secondary.source_url):
         if su and su.strip():
-            source_urls.add(su.strip())
+            source_urls.update(url.strip() for url in su.split(" | ") if url.strip())
     merged_source_url = " | ".join(sorted(source_urls)) if source_urls else primary.source_url
 
     # Prefer non-empty stipend
@@ -149,16 +162,20 @@ def merge_opportunity_records(primary: Opportunity, secondary: Opportunity) -> O
 
     # Prefer latest valid posted date so newly re-posted opportunities appear as fresh
     valid_dates = [d for d in (primary.posted_date, secondary.posted_date) if d]
-    posted_date = max(valid_dates) if valid_dates else (primary.collected_date or secondary.collected_date)
+    posted_date = max(valid_dates) if valid_dates else None
 
-    # Preserve and prioritize VERIFIED status
-    ver_status = "UNVERIFIED"
-    if (primary.verification_status or "").upper() == "VERIFIED" or (secondary.verification_status or "").upper() == "VERIFIED":
-        ver_status = "VERIFIED"
+    # Conservative verification preservation: only preserve VERIFIED if one was truly VERIFIED
+    # and neither candidate was flagged as REJECTED or PENDING_REVIEW
+    if (primary.verification_status or "").upper() == "REJECTED" or (secondary.verification_status or "").upper() == "REJECTED":
+        ver_status = "REJECTED"
     elif (primary.verification_status or "").upper() == "PENDING_REVIEW" or (secondary.verification_status or "").upper() == "PENDING_REVIEW":
         ver_status = "PENDING_REVIEW"
-    elif primary.title and primary.company and primary.apply_url:
+    elif (primary.verification_status or "").upper() == "VERIFIED":
         ver_status = "VERIFIED"
+    elif (secondary.verification_status or "").upper() == "VERIFIED":
+        ver_status = "VERIFIED"
+    else:
+        ver_status = "UNVERIFIED"
 
     # Preserve approval status
     merged_approval = "pending"
@@ -169,7 +186,11 @@ def merge_opportunity_records(primary: Opportunity, secondary: Opportunity) -> O
 
     # Merge company confidence and evidence
     comp_conf = max(getattr(primary, "company_confidence", 1.0) or 1.0, getattr(secondary, "company_confidence", 1.0) or 1.0)
-    ev_parts = [e for e in [getattr(primary, "company_evidence", None), getattr(secondary, "company_evidence", None)] if e]
+    ev_parts = [
+        part
+        for evidence in (primary.company_evidence, secondary.company_evidence) if evidence
+        for part in evidence.split("; ") if part
+    ]
     merged_ev = "; ".join(dict.fromkeys(ev_parts)) if ev_parts else getattr(primary, "company_evidence", None)
 
     # Generate duplicate cluster ID
@@ -218,34 +239,63 @@ def merge_opportunity_records(primary: Opportunity, secondary: Opportunity) -> O
         match_score=primary.match_score or secondary.match_score,
         missing_skills=primary.missing_skills or secondary.missing_skills,
         verification_status=ver_status,
+        verification_checks=primary.verification_checks,
         verification_method=ver_method,
         trust_level=trust,
+        company_logo=primary.company_logo or secondary.company_logo,
+        verified_at=primary.verified_at or secondary.verified_at,
+        verified_by=primary.verified_by or secondary.verified_by,
+        verification_notes=primary.verification_notes or secondary.verification_notes,
+        created_at=primary.created_at,
         source_id=primary.source_id or secondary.source_id
     )
 
 
 def deduplicate_opportunities(opportunities: List[Opportunity]) -> Tuple[List[Opportunity], int]:
-    """Deduplicate a list of Opportunity objects using multi-signal matching."""
+    """Deduplicate using indexed exact matches and company-scoped fuzzy matches."""
     if not opportunities:
         return ([], 0)
 
     unique_list: List[Opportunity] = []
     duplicates_count = 0
+    apply_index = {}
+    source_index = {}
+    company_index = {}
 
     for candidate in opportunities:
         matched_idx = -1
-        for idx, existing in enumerate(unique_list):
-            is_dup, reason = is_duplicate(candidate, existing)
-            if is_dup:
-                matched_idx = idx
-                logger.debug(f"Duplicate found ({reason}): '{candidate.title}' matched with '{existing.title}'")
-                break
+        candidate_apply = normalize_url(candidate.apply_url)
+        candidate_source = normalize_url(candidate.source_url)
+        if candidate_apply in apply_index:
+            matched_idx = apply_index[candidate_apply]
+        elif candidate_source and candidate_source in source_index:
+            matched_idx = source_index[candidate_source]
+        else:
+            is_greenhouse = (candidate.source_name or "").startswith("https://boards-api.greenhouse.io/")
+            company_key = normalize_company(candidate.company).lower()
+            if not is_greenhouse:
+                for idx in company_index.get(company_key, []):
+                    existing = unique_list[idx]
+                    is_dup, reason = is_duplicate(candidate, existing)
+                    if is_dup:
+                        matched_idx = idx
+                        logger.debug(f"Duplicate found ({reason}): '{candidate.title}' matched with '{existing.title}'")
+                        break
 
         if matched_idx >= 0:
             # Merge candidate into existing
             unique_list[matched_idx] = merge_opportunity_records(unique_list[matched_idx], candidate)
             duplicates_count += 1
         else:
+            matched_idx = len(unique_list)
             unique_list.append(candidate)
+            company_key = normalize_company(candidate.company).lower()
+            company_index.setdefault(company_key, []).append(matched_idx)
+
+        merged = unique_list[matched_idx]
+        if normalize_url(merged.apply_url):
+            apply_index[normalize_url(merged.apply_url)] = matched_idx
+        if normalize_url(merged.source_url):
+            source_index[normalize_url(merged.source_url)] = matched_idx
 
     return (unique_list, duplicates_count)

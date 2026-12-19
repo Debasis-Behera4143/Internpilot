@@ -5,7 +5,7 @@ expiry evaluation, and database persistence with complete failure isolation.
 """
 
 from typing import List, Dict, Any, Optional
-from datetime import date
+from uuid import uuid4
 from backend.collectors.base_collector import BaseCollector
 from backend.collectors.yc_collector import YCCollector
 from backend.collectors.wellfound_collector import WellfoundCollector
@@ -17,12 +17,14 @@ from backend.collectors.sample_collector import SampleCollector
 from backend.collectors.career_page_collector import CareerPageCollector
 from backend.collectors.whatsapp_adapter import WhatsAppChannelAdapter
 from backend.collectors.feed_collectors import RSSFeedCollector, JSONFeedCollector, UnstopCollector
-from backend.collectors.normalizer import normalize_opportunity
+from backend.collectors.normalizer import normalize_company, normalize_opportunity, normalize_url
 from backend.services.deduplication_service import deduplicate_opportunities, is_duplicate, merge_opportunity_records
 from backend.services.expiry_service import evaluate_and_update_expiry_in_db
+from backend.services.verification_service import evaluate_opportunity_verification
 from backend.services.opportunity_service import save_opportunity, get_all_opportunities
 from backend.database.sync import sync_db_to_json
 from backend.models.opportunity import Opportunity
+from backend.utils.config import settings
 from backend.utils.logger import get_logger
 
 logger = get_logger("ingestion_service")
@@ -48,7 +50,7 @@ def get_default_collectors() -> List[BaseCollector]:
 def run_ingestion_pipeline(
     collectors: Optional[List[BaseCollector]] = None,
     sources: Optional[List[str]] = None,
-    allow_sample_fallback: bool = True
+    allow_sample_fallback: Optional[bool] = None
 ) -> Dict[str, Any]:
     """Execute the complete opportunity ingestion pipeline across all sources.
     Guarantees that a failure in one source never stops the remaining sources.
@@ -58,6 +60,8 @@ def run_ingestion_pipeline(
         sources: Optional list of source name strings to filter active collectors.
         allow_sample_fallback: Fall back to existing database/dataset if 0 collected.
     """
+    if allow_sample_fallback is None:
+        allow_sample_fallback = settings.ENABLE_SAMPLE_FALLBACK
     if collectors is None:
         all_cols = get_default_collectors()
         if sources:
@@ -72,18 +76,28 @@ def run_ingestion_pipeline(
     sources_attempted: List[str] = []
     sources_successful: List[str] = []
     errors: Dict[str, str] = {}
+    skipped: Dict[str, str] = {}
     channel_stats: Dict[str, Any] = {}
     raw_collected: List[Opportunity] = []
+    complete_boards: Dict[str, set[str]] = {}
 
     logger.info(f"Starting unified opportunity ingestion across {len(collectors)} collectors...")
 
     # 1. Collection Phase with Fault Isolation
     for col in collectors:
+        if isinstance(col, WhatsAppChannelAdapter):
+            skipped[col.name] = "No authorized WhatsApp update feed is connected; channel links alone do not supply messages."
+            continue
         sources_attempted.append(col.name)
         try:
             logger.info(f"Collecting from source '{col.name}'...")
             items = col.collect()
             raw_collected.extend(items)
+            if isinstance(col, CareerPageCollector):
+                complete_boards.update(col.complete_boards)
+                errors.update({f"{col.name}/{name}": error for name, error in col.errors.items()})
+                if col.errors and not items:
+                    continue
             sources_successful.append(col.name)
             logger.info(f"Source '{col.name}' successfully yielded {len(items)} records.")
             if hasattr(col, "get_channel_stats"):
@@ -109,7 +123,6 @@ def run_ingestion_pipeline(
             errors[sample_col.name] = str(e)
 
     total_collected_count = len(raw_collected)
-    invalid_urls_rejected = 0
 
     # 2. Normalization & URL/Content Validation Phase
     normalized_opps: List[Opportunity] = []
@@ -127,7 +140,6 @@ def run_ingestion_pipeline(
             is_valid_url, reason, canon_url = validate_application_url(norm.apply_url)
             if not is_valid_url:
                 logger.warning(f"Rejected opportunity '{norm.title}' due to invalid apply URL ({reason})")
-                invalid_urls_rejected += 1
                 continue
 
             norm.apply_url = canon_url
@@ -144,10 +156,23 @@ def run_ingestion_pipeline(
     pending_review_count = 0
     verified_count = 0
     published_count = 0
+    updated_count = 0
 
     # Index existing opportunities for fast URL matching
-    existing_url_map = {o.apply_url: o for o in existing_opps if o.apply_url}
-    existing_list = list(existing_opps)
+    existing_url_map = {}
+    existing_by_source = {}
+    existing_by_company = {}
+
+    def index_opportunity(item):
+        if item.apply_url:
+            existing_url_map[item.apply_url] = item
+        if item.source_url:
+            existing_by_source[normalize_url(item.source_url)] = item
+        company_key = normalize_company(item.company).lower()
+        existing_by_company.setdefault(company_key, {})[item.id] = item
+
+    for item in existing_opps:
+        index_opportunity(item)
 
     for opp in batch_unique:
         matched_existing: Optional[Opportunity] = None
@@ -156,8 +181,12 @@ def run_ingestion_pipeline(
         if opp.apply_url in existing_url_map:
             matched_existing = existing_url_map[opp.apply_url]
         else:
-            # Check multi-signal duplicate
-            for ex in existing_list:
+            company_key = normalize_company(opp.company).lower()
+            source_candidate = existing_by_source.get(normalize_url(opp.source_url))
+            candidates = list(existing_by_company.get(company_key, {}).values())
+            if source_candidate is not None:
+                candidates.insert(0, source_candidate)
+            for ex in candidates:
                 is_dup, _ = is_duplicate(opp, ex)
                 if is_dup:
                     matched_existing = ex
@@ -167,21 +196,71 @@ def run_ingestion_pipeline(
             cross_db_duplicates += 1
             # Merge candidate into existing record
             merged = merge_opportunity_records(matched_existing, opp)
-            save_opportunity(merged)
+            merged.verification_status = matched_existing.verification_status
+            merged.approval_status = matched_existing.approval_status
+            merged.verification_method = matched_existing.verification_method
+            merged.status = matched_existing.status
+            board = opp.source_name
+            if (
+                (board or "").startswith("https://boards-api.greenhouse.io/")
+                and matched_existing.apply_url == opp.apply_url
+                and matched_existing.source_name in (None, board)
+            ):
+                merged.source_name = board
+                merged.description = opp.description
+                merged.skills = opp.skills
+                merged.location = opp.location
+                merged.deadline = opp.deadline
+                merged.remote = opp.remote
+                merged.posted_date = opp.posted_date
+                merged.title = opp.title
+                merged.company = opp.company
+                if (
+                    matched_existing.status in ("closed", "expired")
+                    and matched_existing.source_name == board
+                    and matched_existing.approval_status == "approved"
+                ):
+                    merged.status = "active"
+                if (
+                    matched_existing.verification_status == "UNVERIFIED"
+                    and matched_existing.approval_status != "rejected"
+                ):
+                    final_status, _, _, _ = evaluate_opportunity_verification(opp)
+                    merged.verification_status = final_status
+                    merged.approval_status = "approved" if final_status == "VERIFIED" else "pending"
+                    if final_status == "VERIFIED":
+                        merged.verification_method = "OFFICIAL_COMPANY_SOURCE"
+            # Changed content must pass the gate again; a previous VERIFIED label
+            # is not evidence that today's title, details and deadline are valid.
+            import json
+            final_status, _, checks, failures = evaluate_opportunity_verification(merged)
+            merged.verification_status = final_status
+            merged.verification_checks = json.dumps(checks)
+            if final_status != "VERIFIED":
+                merged.approval_status = "rejected" if matched_existing.approval_status == "rejected" else "pending"
+                merged.verification_notes = "; ".join(failures)
+            if merged.model_dump() != matched_existing.model_dump():
+                saved = save_opportunity(merged)
+                index_opportunity(saved)
+                updated_count += 1
         else:
-            if not opp.verification_status or opp.verification_status in ("UNVERIFIED", "PENDING_REVIEW"):
-                if opp.title and opp.company and opp.apply_url:
-                    opp.verification_status = "VERIFIED"
-                    opp.status = "active"
-                    if not opp.approval_status or opp.approval_status == "pending":
-                        opp.approval_status = "approved"
-            elif opp.verification_status == "VERIFIED" and (not opp.approval_status or opp.approval_status == "pending"):
+            # Conservative Verification Gate: route through real verification gate
+            import json
+            final_status, verif_level, checks, failure_reasons = evaluate_opportunity_verification(opp)
+            opp.verification_status = final_status
+            opp.verification_checks = json.dumps(checks)
+            if final_status == "VERIFIED":
+                opp.status = "active"
                 opp.approval_status = "approved"
+                if not opp.verification_method:
+                    opp.verification_method = "REAL_TIME_VERIFICATION_GATE"
+            else:
+                opp.approval_status = "pending"
+                if failure_reasons and not opp.verification_notes:
+                    opp.verification_notes = f"Validation notices: {'; '.join(failure_reasons[:3])}"
 
             saved = save_opportunity(opp)
-            existing_list.append(opp)
-            if opp.apply_url:
-                existing_url_map[opp.apply_url] = opp
+            index_opportunity(saved)
             saved_count += 1
             if (opp.verification_status or "").upper() == "VERIFIED":
                 verified_count += 1
@@ -192,15 +271,33 @@ def run_ingestion_pipeline(
 
     total_duplicates_removed = in_batch_duplicates + cross_db_duplicates
 
+    # Close listings removed from a complete official board inventory.
+    closed_count = 0
+    if complete_boards:
+        from backend.database.db import SessionLocal, OpportunityDB
+        with SessionLocal() as session:
+            for board, urls in complete_boards.items():
+                live_urls = {normalize_url(url) for url in urls}
+                rows = session.query(OpportunityDB).filter(
+                    OpportunityDB.source_name == board,
+                    OpportunityDB.status.in_(("active", "open")),
+                ).all()
+                for row in rows:
+                    if normalize_url(row.apply_url) not in live_urls:
+                        row.status = "closed"
+                        closed_count += 1
+            session.commit()
+
     # 5. Expiry Check Phase
     expiry_report = evaluate_and_update_expiry_in_db()
     expired_count = expiry_report.get("newly_expired", 0)
 
     # 6. Synchronize Database to data/jobs.json
-    try:
-        sync_db_to_json()
-    except Exception as e:
-        logger.warning(f"Error synchronizing database to jobs.json: {e}")
+    if saved_count or updated_count or closed_count:
+        try:
+            sync_db_to_json()
+        except Exception as e:
+            logger.warning(f"Error synchronizing database to jobs.json: {e}")
 
     # Record errors to SourceRegistryDB and Audit Logs
     try:
@@ -216,7 +313,7 @@ def run_ingestion_pipeline(
                     src_row.last_error = err
                 # Log audit entry
                 db_session.add(AuditLogDB(
-                    id=f"audit_err_{date.today().isoformat()}_{src_name[:16]}",
+                    id=f"audit_err_{uuid4().hex}",
                     event_type="INGESTION_ERROR",
                     actor="system_ingestion",
                     target=src_name,
@@ -231,7 +328,7 @@ def run_ingestion_pipeline(
     # Standardized 9-metric report required by system specifications
     total_found = total_collected_count
     total_parsed = len(normalized_opps)
-    total_rejected = invalid_urls_rejected + (total_found - total_parsed)
+    total_rejected = total_found - total_parsed
 
     report = {
         "found": total_found,
@@ -239,11 +336,14 @@ def run_ingestion_pipeline(
         "rejected": total_rejected,
         "duplicates": total_duplicates_removed,
         "expired": expired_count,
+        "closed": closed_count,
+        "updated": updated_count,
         "pending": pending_review_count,
         "pending_review": pending_review_count,
         "verified": verified_count,
         "published": published_count,
         "errors": errors,
+        "sources_skipped": skipped,
         # Additional metadata for backward compatibility
         "sources_attempted": sources_attempted,
         "sources_successful": sources_successful,

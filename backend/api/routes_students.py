@@ -1,15 +1,17 @@
 """Student profile REST API routes and Resume Upload handling."""
 
-import shutil
+import uuid
+from tempfile import NamedTemporaryFile
 import json
 from pathlib import Path
-from typing import Optional, List
-from fastapi import APIRouter, UploadFile, File, Form, HTTPException, Query, Depends
+from typing import Annotated, Optional, List
+from fastapi import APIRouter, UploadFile, File, HTTPException, Query, Depends
 from fastapi.responses import FileResponse
+from pydantic import Field, StringConstraints, field_validator
 from backend.models.student import Student
 from backend.models.opportunity import Opportunity, StudentOpportunity
 from backend.models.preferences import NotificationPreference
-from backend.models.user import UserRole
+from backend.models.user import EmailRequest, UserRole
 from backend.services.student_service import get_current_student, update_current_student
 from backend.services.saved_service import get_saved_opportunities_for_student
 from backend.services.preference_service import (
@@ -28,6 +30,34 @@ router = APIRouter(prefix="/api/student", tags=["Student Profile"])
 plural_router = APIRouter(prefix="/api/students", tags=["Student Profile"])
 
 
+ProfileText = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=500)]
+
+
+class StudentProfileUpdate(Student):
+    """Validate profile edits without applying new constraints to historical data."""
+
+    name: Annotated[str, StringConstraints(strip_whitespace=True, min_length=2, max_length=128)]
+    email: str = Field(default="student@example.com", max_length=255)
+    education: str = Field(default="B.Tech", max_length=255)
+    branch: str = Field(default="Computer Science & Engineering", max_length=255)
+    graduation_year: int = Field(default=2026, ge=1900, le=2200)
+    cgpa: Optional[float] = Field(default=None, ge=0, le=10, allow_inf_nan=False)
+    phone: Optional[str] = Field(default=None, max_length=40, pattern=r"^[+0-9 .()\-]*$")
+    bio: Optional[str] = Field(default="", max_length=2000)
+    skills: List[ProfileText] = Field(default_factory=list, max_length=100)
+    preferred_roles: List[ProfileText] = Field(default_factory=list, max_length=25)
+    preferred_locations: List[ProfileText] = Field(default_factory=list, max_length=25)
+    interests: List[ProfileText] = Field(default_factory=list, max_length=50)
+    projects: List[ProfileText] = Field(default_factory=list, max_length=50)
+    experience: List[ProfileText] = Field(default_factory=list, max_length=50)
+    certifications: List[ProfileText] = Field(default_factory=list, max_length=50)
+
+    @field_validator("email")
+    @classmethod
+    def validate_contact_email(cls, value: str) -> str:
+        return EmailRequest(email=value).email
+
+
 @router.get("", response_model=Student)
 @plural_router.get("", response_model=Student, include_in_schema=False)
 def get_student_profile(current_user: UserDB = Depends(require_student)):
@@ -37,9 +67,15 @@ def get_student_profile(current_user: UserDB = Depends(require_student)):
 
 @router.put("", response_model=Student)
 @plural_router.put("", response_model=Student, include_in_schema=False)
-def save_student_profile(student: Student, current_user: UserDB = Depends(require_student)):
+def save_student_profile(student: StudentProfileUpdate, current_user: UserDB = Depends(require_student)):
     """Update student profile details, academic records, and career preferences."""
-    return update_current_student(student, student_id=current_user.id)
+    current = get_current_student(student_id=current_user.id)
+    if student.resume_path and student.resume_path != current.resume_path:
+        raise HTTPException(status_code=422, detail="Upload a PDF to change the resume.")
+    changes = student.model_dump(exclude_unset=True, exclude={"resume_path"})
+    if "email" not in changes and current.name == "Student Candidate":
+        changes["email"] = current_user.email
+    return update_current_student(current.model_copy(update=changes), student_id=current_user.id)
 
 
 @router.post("/resume")
@@ -57,8 +93,9 @@ async def upload_student_resume(
         )
 
     # Read and check file size (limit to 10MB)
-    content = await file.read()
-    if len(content) > 10 * 1024 * 1024:
+    max_bytes = 10 * 1024 * 1024
+    content = await file.read(max_bytes + 1)
+    if len(content) > max_bytes:
         raise HTTPException(
             status_code=400,
             detail="File size exceeds maximum allowed limit (10MB).",
@@ -76,32 +113,32 @@ async def upload_student_resume(
             detail="Invalid file signature. Uploaded file is not a valid PDF document.",
         )
 
-    # Sanitize filename and save locally in data/resumes/
-    clean_filename = "".join(c for c in Path(file.filename).name if c.isalnum() or c in (".", "_", "-"))
-    safe_name = f"{current_user.id}_{clean_filename}"
+    # Parse before replacing or publishing any stored file.
+    clean_stem = "".join(c for c in Path(file.filename).stem if c.isalnum() or c in ("_", "-"))[:80]
+    safe_name = f"{current_user.id}_{uuid.uuid4().hex}_{clean_stem or 'resume'}.pdf"
     target_path = settings.RESUMES_DIR / safe_name
+    temporary_path = None
     try:
-        with open(target_path, "wb") as f:
-            f.write(content)
-    except Exception as e:
-        logger.error(f"Failed to save resume: {e}")
-        raise HTTPException(status_code=500, detail=f"Failed to persist uploaded resume: {e}")
-
-    # Parse resume
-    try:
-        extracted = parse_resume(target_path)
-    except ValueError as ve:
-        logger.warning(f"Resume text extraction warning: {ve}")
-        raise HTTPException(status_code=422, detail=str(ve))
-    except Exception as e:
-        logger.error(f"Resume parsing error: {e}", exc_info=True)
-        raise HTTPException(
-            status_code=422,
-            detail=f"Could not parse resume contents: {e}. Please ensure the PDF is not password-protected and contains selectable text.",
-        )
+        with NamedTemporaryFile(dir=settings.RESUMES_DIR, suffix=".pdf", delete=False) as temporary:
+            temporary_path = Path(temporary.name)
+            temporary.write(content)
+        try:
+            extracted = parse_resume(temporary_path)
+        except ValueError as error:
+            raise HTTPException(status_code=422, detail=str(error)) from None
+        except Exception:
+            logger.exception("Resume parser could not read the upload")
+            raise HTTPException(status_code=422, detail="Could not read this PDF. Use an unlocked PDF with selectable text.") from None
+        temporary_path.replace(target_path)
+    except OSError:
+        logger.exception("Could not write uploaded resume")
+        raise HTTPException(status_code=500, detail="Could not save the uploaded resume.") from None
+    finally:
+        if temporary_path is not None:
+            temporary_path.unlink(missing_ok=True)
 
     student = get_current_student(student_id=current_user.id)
-    student.resume_path = str(target_path.relative_to(settings.ROOT_DIR).as_posix())
+    student.resume_path = f"data/resumes/{target_path.name}"
 
     if apply_to_profile:
         # Merge extracted skills into student profile without duplicating
@@ -137,7 +174,11 @@ async def upload_student_resume(
         if extracted.get("certifications") and not student.certifications:
             student.certifications = extracted["certifications"]
 
-        update_current_student(student, student_id=current_user.id)
+    try:
+        update_current_student(student, student_id=current_user.id, mark_onboarded=apply_to_profile)
+    except Exception:
+        target_path.unlink(missing_ok=True)
+        raise
 
     return {
         "status": "success",
@@ -167,13 +208,20 @@ def download_student_resume(
         raise HTTPException(status_code=404, detail="No resume uploaded for this profile")
 
     # Resolve safely against ROOT_DIR and prevent path traversal
-    full_path = (settings.ROOT_DIR / student.resume_path).resolve()
     resumes_dir = settings.RESUMES_DIR.resolve()
+    stored_path = Path(student.resume_path)
+    if stored_path.parent == Path("data/resumes"):
+        full_path = (resumes_dir / stored_path.name).resolve()
+    else:
+        full_path = (settings.ROOT_DIR / stored_path).resolve()
 
     try:
         full_path.relative_to(resumes_dir)
     except ValueError:
         raise HTTPException(status_code=403, detail="Access denied to requested file path")
+
+    if not full_path.name.startswith(f"{target_id}_") or full_path.suffix.lower() != ".pdf":
+        raise HTTPException(status_code=403, detail="Access denied to requested resume")
 
     if not full_path.exists() or not full_path.is_file():
         raise HTTPException(status_code=404, detail="Resume file not found on disk")

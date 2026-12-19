@@ -39,10 +39,12 @@ def db_session():
 
 def test_google_login_new_user_detection():
     """Verify first-time Google user is detected with is_new_user=True and is_onboarded=False."""
+    client = TestClient(app)
     unique_email = f"google_new_{uuid.uuid4().hex[:8]}@example.com"
     with patch("backend.api.routes_auth._verify_google_token") as mock_verify:
         mock_verify.return_value = {
             "email": unique_email,
+            "sub": unique_email,
             "name": "New Google User",
             "email_verified": True
         }
@@ -57,10 +59,12 @@ def test_google_login_new_user_detection():
 
 def test_google_login_returning_user_recognition():
     """Verify returning Google user does not duplicate account and preserves profile."""
+    client = TestClient(app)
     unique_email = f"google_ret_{uuid.uuid4().hex[:8]}@example.com"
     with patch("backend.api.routes_auth._verify_google_token") as mock_verify:
         mock_verify.return_value = {
             "email": unique_email,
+            "sub": unique_email,
             "name": "Returning Google User",
             "email_verified": True
         }
@@ -76,44 +80,53 @@ def test_google_login_returning_user_recognition():
         assert res2.json()["user"]["id"] == res1.json()["user"]["id"]
 
 
-def test_forgot_password_distinguishes_google_account(db_session):
-    """Verify Google accounts inform user that passwords are managed by Google."""
+def test_forgot_password_has_consistent_response_for_google_and_unknown(db_session, monkeypatch):
+    from backend.api import routes_auth
+
     google_email = f"google_only_{uuid.uuid4().hex[:8]}@gmail.com"
-    user = UserDB(
-        id=f"usr_{uuid.uuid4().hex[:12]}",
-        email=google_email,
-        role="STUDENT",
-        auth_provider="google",
-        password_hash=""
-    )
-    db_session.add(user)
+    db_session.add(UserDB(id=f"usr_{uuid.uuid4().hex[:12]}", email=google_email,
+                         role="STUDENT", auth_provider="google", password_hash=""))
     db_session.commit()
+    deliveries = []
+    monkeypatch.setattr(routes_auth, "recovery_available", lambda: True)
+    monkeypatch.setattr(routes_auth, "deliver_recovery_email", lambda *args: deliveries.append(args))
+    google = client.post("/api/auth/forgot-password", json={"email": google_email})
+    unknown = client.post("/api/auth/forgot-password", json={"email": "missing@example.test"})
+    assert google.status_code == unknown.status_code == 202
+    assert google.json() == unknown.json()
+    assert deliveries == []
 
-    res = client.post("/api/auth/forgot-password", json={"email": google_email})
-    assert res.status_code == 200
-    data = res.json()
-    assert data["auth_provider"] == "google"
-    assert "Google" in data["message"] and "recovery" in data["message"].lower()
 
+def test_password_recovery_rotates_sessions_and_consumes_token(monkeypatch, db_session):
+    from backend.api import routes_auth
+    from backend.database.db import PasswordResetDB
 
-def test_forgot_password_for_password_account(db_session):
-    """Verify email/password accounts initiate standard reset flow."""
-    local_email = f"local_user_{uuid.uuid4().hex[:8]}@example.com"
-    user = UserDB(
-        id=f"usr_{uuid.uuid4().hex[:12]}",
-        email=local_email,
-        role="STUDENT",
-        auth_provider="local",
-        password_hash=hash_password("MyPass123!")
-    )
-    db_session.add(user)
+    email = f"local_reset_{uuid.uuid4().hex[:8]}@example.test"
+    local_client = TestClient(app)
+    signup = local_client.post("/api/auth/register", json={
+        "name": "Reset Test Student", "email": email,
+        "password": "OriginalPassword2026!", "confirm_password": "OriginalPassword2026!",
+    })
+    assert signup.status_code == 201
+    original_session = signup.json()["access_token"]
+    deliveries = []
+    monkeypatch.setattr(routes_auth, "recovery_available", lambda: True)
+    monkeypatch.setattr(routes_auth, "deliver_recovery_email", lambda *args: deliveries.append(args))
+    assert local_client.post("/api/auth/forgot-password", json={"email": email}).status_code == 202
+    recipient, token = deliveries[0]
+    assert recipient == email
+    payload = {"token": token, "password": "NewPassword2026!", "confirm_password": "NewPassword2026!"}
+    reset = db_session.query(PasswordResetDB).filter_by(user_id=signup.json()["user"]["id"]).one()
+    assert reset.token_hash != token
+    reset.expires_at = 0
     db_session.commit()
-
-    res = client.post("/api/auth/forgot-password", json={"email": local_email})
-    assert res.status_code == 200
-    data = res.json()
-    assert data["auth_provider"] == "local"
-    assert "Password reset instructions" in data["message"]
+    assert local_client.post("/api/auth/reset-password", json=payload).status_code == 400
+    assert local_client.post("/api/auth/forgot-password", json={"email": email}).status_code == 202
+    payload["token"] = deliveries[-1][1]
+    assert local_client.post("/api/auth/reset-password", json=payload).status_code == 204
+    assert local_client.post("/api/auth/reset-password", json=payload).status_code == 400
+    assert local_client.get("/api/auth/me", headers={"Authorization": f"Bearer {original_session}"}).status_code == 401
+    assert local_client.post("/api/auth/login", json={"email": email, "password": "NewPassword2026!"}).status_code == 200
 
 
 # ==============================================================================

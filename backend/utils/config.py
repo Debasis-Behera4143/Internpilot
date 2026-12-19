@@ -3,6 +3,7 @@ Safely reads environment variables with fallbacks and validates file paths.
 """
 
 import os
+import secrets
 from typing import Optional
 from pathlib import Path
 from dotenv import load_dotenv
@@ -23,28 +24,34 @@ class Settings:
 
     # Project metadata
     APP_NAME: str = os.getenv("APP_NAME", "AI-Powered Student Career & Opportunity Hub")
-    APP_ENV: str = os.getenv("APP_ENV", "development")
-    DEBUG: bool = os.getenv("DEBUG", "True").lower() in ("true", "1", "t")
+    APP_ENV: str = os.getenv("APP_ENV", "development").strip().lower()
+    DEBUG: bool = os.getenv("DEBUG", "False").lower() in ("true", "1", "t")
     HOST: str = os.getenv("HOST", "0.0.0.0")
     PORT: int = int(os.getenv("PORT", "8000"))
 
     # File paths (resolved to absolute paths for consistency)
     ROOT_DIR: Path = PROJECT_ROOT
     DATA_DIR: Path = PROJECT_ROOT / os.getenv("DATA_DIR", "data")
-    PROFILE_PATH: Path = PROJECT_ROOT / os.getenv("PROFILE_PATH", "data/profile.json")
-    JOBS_PATH: Path = PROJECT_ROOT / os.getenv("JOBS_PATH", "data/jobs.json")
-    APPLICATIONS_PATH: Path = PROJECT_ROOT / os.getenv("APPLICATIONS_PATH", "data/applications.json")
-    SEEN_JOBS_PATH: Path = PROJECT_ROOT / os.getenv("SEEN_JOBS_PATH", "data/seen_jobs.json")
-    DATABASE_PATH: Path = PROJECT_ROOT / "data" / "career_hub.db"
-    RESUMES_DIR: Path = PROJECT_ROOT / "data" / "resumes"
+    PROFILE_PATH: Path = PROJECT_ROOT / os.environ["PROFILE_PATH"] if os.getenv("PROFILE_PATH") else DATA_DIR / "profile.json"
+    JOBS_PATH: Path = PROJECT_ROOT / os.environ["JOBS_PATH"] if os.getenv("JOBS_PATH") else DATA_DIR / "jobs.json"
+    APPLICATIONS_PATH: Path = PROJECT_ROOT / os.environ["APPLICATIONS_PATH"] if os.getenv("APPLICATIONS_PATH") else DATA_DIR / "applications.json"
+    SEEN_JOBS_PATH: Path = PROJECT_ROOT / os.environ["SEEN_JOBS_PATH"] if os.getenv("SEEN_JOBS_PATH") else DATA_DIR / "seen_jobs.json"
+    DATABASE_PATH: Path = DATA_DIR / "career_hub.db"
+    RESUMES_DIR: Path = DATA_DIR / "resumes"
 
     # Database
     DATABASE_URL: str = os.getenv("DATABASE_URL", f"sqlite:///{DATABASE_PATH.as_posix()}")
 
     # Authentication & Security
-    JWT_SECRET_KEY: str = os.getenv("JWT_SECRET_KEY", "internpilot-local-secure-jwt-secret-key-32bytes-min!")
+    JWT_SECRET_KEY: str = os.getenv("JWT_SECRET_KEY") or (secrets.token_urlsafe(48) if APP_ENV in {"development", "testing"} else "")
     ADMIN_EMAIL: Optional[str] = os.getenv("ADMIN_EMAIL", None)
     ADMIN_PASSWORD: Optional[str] = os.getenv("ADMIN_PASSWORD", None)
+    PASSWORD_RESET_ORIGIN: str = os.getenv("PASSWORD_RESET_ORIGIN", "").strip().rstrip("/")
+    SMTP_HOST: str = os.getenv("SMTP_HOST", "").strip()
+    SMTP_PORT: int = int(os.getenv("SMTP_PORT", "587"))
+    SMTP_USERNAME: str = os.getenv("SMTP_USERNAME", "")
+    SMTP_PASSWORD: str = os.getenv("SMTP_PASSWORD", "")
+    SMTP_FROM: str = os.getenv("SMTP_FROM", "").strip()
     GOOGLE_CLIENT_ID: Optional[str] = os.getenv("GOOGLE_CLIENT_ID", None)
     GOOGLE_CLIENT_SECRET: Optional[str] = os.getenv("GOOGLE_CLIENT_SECRET", None)
 
@@ -64,6 +71,7 @@ class Settings:
     WEIGHT_EXPERIENCE: float = float(os.getenv("WEIGHT_EXPERIENCE", "0.05"))
 
     # Telegram alerts (Outbound bot notifications)
+    TELEGRAM_WEBHOOK_SECRET: str = os.getenv("TELEGRAM_WEBHOOK_SECRET", "").strip()
     TELEGRAM_BOT_TOKEN: str = os.getenv("TELEGRAM_BOT_TOKEN", "").strip()
     TELEGRAM_CHAT_ID: str = os.getenv("TELEGRAM_CHAT_ID", "").strip()
 
@@ -78,7 +86,7 @@ class Settings:
     # Collectors & Scraping
     PLAYWRIGHT_HEADLESS: bool = os.getenv("PLAYWRIGHT_HEADLESS", "True").lower() in ("true", "1", "t")
     SCRAPER_TIMEOUT_SECONDS: int = int(os.getenv("SCRAPER_TIMEOUT_SECONDS", "10"))
-    ENABLE_SAMPLE_FALLBACK: bool = os.getenv("ENABLE_SAMPLE_FALLBACK", "True").lower() in ("true", "1", "t")
+    ENABLE_SAMPLE_FALLBACK: bool = os.getenv("ENABLE_SAMPLE_FALLBACK", "False").lower() in ("true", "1", "t")
 
     # Automated Background Ingestion Scheduler
     AUTO_INGEST_ON_STARTUP: bool = os.getenv("AUTO_INGEST_ON_STARTUP", "True").lower() in ("true", "1", "t")

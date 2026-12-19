@@ -1,3 +1,4 @@
+from backend.utils.logo_resolver import resolve_company_logo
 """Opportunity Data Normalization Layer.
 
 Standardizes messy web scraped, imported, or submitted opportunity records
@@ -232,6 +233,29 @@ def normalize_url(url: Optional[str]) -> str:
         return clean
 
 
+
+def normalize_date(date_str: Optional[str]) -> Optional[str]:
+    """Normalize date string (including ISO timestamps) into standard YYYY-MM-DD format."""
+    if not date_str:
+        return None
+    clean = clean_whitespace(date_str)
+    if not clean or clean.lower() in ("none", "null", "undefined", "tbd", "n/a", "open"):
+        return None
+
+    # Handle ISO timestamps like 2026-10-31T23:59:59Z or 2026-10-31 18:30:00
+    if "T" in clean or " " in clean:
+        part = clean.replace("T", " ").split()[0]
+        if re.match(r"^\d{4}-\d{2}-\d{2}$", part):
+            return part
+
+    for fmt in ("%Y-%m-%d", "%d-%m-%Y", "%Y/%m/%d", "%d/%m/%Y", "%b %d, %Y", "%B %d, %Y", "%d %b %Y", "%d %B %Y"):
+        try:
+            from datetime import datetime
+            return datetime.strptime(clean, fmt).date().isoformat()
+        except ValueError:
+            continue
+    return clean if re.match(r"^\d{4}-\d{2}-\d{2}$", clean) else None
+
 def normalize_opportunity_type(opp_type: Optional[str]) -> str:
     """Map raw opportunity type to canonical enum-like string."""
     if not opp_type:
@@ -340,6 +364,7 @@ def normalize_opportunity(opp: Opportunity) -> Opportunity:
         source_name=opp.source_name,
         source_message_id=opp.source_message_id,
         company_url=opp.company_url,
+        company_logo=opp.company_logo or resolve_company_logo(final_company, company_url=opp.company_url)[0],
         description=clean_desc,
         opportunity_type=norm_type,
         skills=norm_skills,
@@ -349,18 +374,19 @@ def normalize_opportunity(opp: Opportunity) -> Opportunity:
         salary=norm_salary,
         experience=clean_whitespace(opp.experience) or "Fresher / Student",
         eligibility=clean_whitespace(opp.eligibility) or "All students / freshers",
-        deadline=clean_whitespace(opp.deadline) if opp.deadline else None,
+        deadline=normalize_date(opp.deadline),
         source=clean_whitespace(opp.source) or "direct",
         source_channel=clean_whitespace(opp.source_channel) if opp.source_channel else None,
         source_url=norm_source_url,
         apply_url=norm_apply_url,
-        posted_date=opp.posted_date or today_str,
+        posted_date=normalize_date(opp.posted_date),
         collected_date=opp.collected_date or today_str,
         status=norm_status,
         raw_text=opp.raw_text,
         match_score=opp.match_score,
         missing_skills=opp.missing_skills,
         verification_status=opp.verification_status or "UNVERIFIED",
+        verification_checks=opp.verification_checks,
         verification_method=opp.verification_method,
         verified_at=opp.verified_at,
         verified_by=opp.verified_by,

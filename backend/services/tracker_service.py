@@ -1,6 +1,6 @@
 """Tracker service managing the student application lifecycle."""
 
-import json
+import uuid
 from datetime import date
 from typing import List, Optional
 from backend.models.application import Application
@@ -15,7 +15,7 @@ def get_all_applications(student_id: Optional[str] = None) -> List[Application]:
     try:
         query = session.query(ApplicationDB)
         if student_id:
-            query = query.filter((ApplicationDB.student_id == student_id) | (ApplicationDB.student_id == "default_student"))
+            query = query.filter(ApplicationDB.student_id == student_id)
         db_apps = query.all()
         return [
             Application(
@@ -73,7 +73,7 @@ def add_application(
                 )
                 return app_obj
 
-        app_id = f"app_{session.query(ApplicationDB).count() + 1}"
+        app_id = f"app_{uuid.uuid4().hex}"
         db_app = ApplicationDB(
             id=app_id,
             student_id=student_id,
@@ -103,7 +103,8 @@ def add_application(
     finally:
         session.close()
 
-    sync_db_to_json()
+    if student_id == "default_student":
+        sync_db_to_json()
     return app_obj
 
 
@@ -118,7 +119,7 @@ def update_application_status(
     try:
         query = session.query(ApplicationDB).filter_by(id=app_id)
         if student_id:
-            query = query.filter((ApplicationDB.student_id == student_id) | (ApplicationDB.student_id == "default_student"))
+            query = query.filter(ApplicationDB.student_id == student_id)
         db_app = query.first()
         if not db_app:
             return None
@@ -142,5 +143,20 @@ def update_application_status(
     finally:
         session.close()
 
-    sync_db_to_json()
+    if student_id == "default_student":
+        sync_db_to_json()
     return app_obj
+
+
+def delete_application(app_id: str, student_id: str) -> bool:
+    """Remove a record owned by the authenticated student."""
+    with SessionLocal() as session:
+        application = session.query(ApplicationDB).filter_by(id=app_id, student_id=student_id).first()
+        if application is None:
+            return False
+        session.delete(application)
+        session.commit()
+
+    if student_id == "default_student":
+        sync_db_to_json()
+    return True

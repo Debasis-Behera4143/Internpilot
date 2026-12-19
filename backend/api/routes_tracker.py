@@ -1,12 +1,13 @@
 """Application Tracker REST API routes."""
 
-from typing import List, Optional
-from pydantic import BaseModel, Field
+from typing import Annotated, List, Literal, Optional
+from pydantic import BaseModel, Field, HttpUrl, StringConstraints, TypeAdapter, field_validator
 from fastapi import APIRouter, HTTPException, Depends
 from backend.models.application import Application
 from backend.services.tracker_service import (
     get_all_applications,
     add_application,
+    delete_application,
     update_application_status,
 )
 from backend.database.db import UserDB
@@ -15,18 +16,33 @@ from backend.api.deps import require_student
 router = APIRouter(prefix="/api/applications", tags=["Application Tracker"])
 
 
+ApplicationStatus = Literal["Saved", "Applied", "Under Review", "Interview", "Interviewing",
+                            "Offer", "Offered", "Rejected", "Withdrawn"]
+ApplicationLabel = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=255)]
+_http_url = TypeAdapter(HttpUrl)
+
+
 class CreateApplicationRequest(BaseModel):
-    company: str
-    role: str
-    status: str = "Applied"
-    notes: Optional[str] = ""
-    opportunity_id: Optional[str] = None
-    apply_url: Optional[str] = ""
+    company: ApplicationLabel
+    role: ApplicationLabel
+    status: ApplicationStatus = "Applied"
+    notes: Optional[str] = Field("", max_length=5000)
+    opportunity_id: Optional[str] = Field(None, max_length=64)
+    apply_url: Optional[str] = Field("", max_length=2048)
+
+    @field_validator("apply_url")
+    @classmethod
+    def validate_apply_url(cls, value: Optional[str]) -> Optional[str]:
+        if value:
+            parsed = _http_url.validate_python(value)
+            if parsed.username is not None or parsed.password is not None:
+                raise ValueError("Application links cannot contain credentials")
+        return value
 
 
 class UpdateStatusRequest(BaseModel):
-    status: str
-    notes: Optional[str] = None
+    status: ApplicationStatus
+    notes: Optional[str] = Field(None, max_length=5000)
 
 
 @router.get("", response_model=List[Application])
@@ -69,3 +85,10 @@ def update_status(
     if not updated:
         raise HTTPException(status_code=404, detail="Application not found or unauthorized")
     return updated
+
+
+@router.delete("/{app_id}", status_code=204)
+def remove_application(app_id: str, current_user: UserDB = Depends(require_student)):
+    """Remove an application from the authenticated student's tracker."""
+    if not delete_application(app_id, student_id=current_user.id):
+        raise HTTPException(status_code=404, detail="Application not found")

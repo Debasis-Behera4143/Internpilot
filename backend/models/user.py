@@ -1,8 +1,9 @@
 """User data models and authentication request/response schemas."""
 
+import re
 from enum import Enum
 from typing import Optional
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, field_validator
 
 
 class UserRole(str, Enum):
@@ -11,30 +12,61 @@ class UserRole(str, Enum):
     ADMIN = "ADMIN"
 
 
-class UserRegisterRequest(BaseModel):
+class EmailRequest(BaseModel):
+    email: str = Field(max_length=255)
+
+    @field_validator("email")
+    @classmethod
+    def validate_email(cls, value: str) -> str:
+        value = value.strip().lower()
+        if not re.fullmatch(r"[^\s@]+@[^\s@.]+(?:\.[^\s@.]+)+", value) or any(ord(char) < 32 for char in value):
+            raise ValueError("Enter a valid email address")
+        return value
+
+
+class UserRegisterRequest(EmailRequest):
     """Schema for student self-registration."""
     name: str = Field(..., min_length=2, max_length=128, description="Student's full name")
-    email: str = Field(..., min_length=3, max_length=255, description="Valid student email address")
-    password: str = Field(..., min_length=6, max_length=128, description="Account password (min 6 characters)")
-    confirm_password: str = Field(..., min_length=6, max_length=128, description="Password confirmation")
+    password: str = Field(..., min_length=12, max_length=72, description="Account password (min 12 characters)")
+    confirm_password: str = Field(..., min_length=12, max_length=72, description="Password confirmation")
 
 
-class UserLoginRequest(BaseModel):
+    @field_validator("name", mode="before")
+    @classmethod
+    def trim_name(cls, value):
+        return value.strip() if isinstance(value, str) else value
+
+    @field_validator("password", "confirm_password")
+    @classmethod
+    def validate_password_size(cls, value: str) -> str:
+        if len(value.encode("utf-8")) > 72 or not value.strip():
+            raise ValueError("Password must contain text and fit within 72 UTF-8 bytes")
+        return value
+
+
+class UserLoginRequest(EmailRequest):
     """Schema for user credentials login."""
-    email: str = Field(..., min_length=3, max_length=255, description="Registered email address")
-    password: str = Field(..., min_length=1, description="Account password")
+    password: str = Field(..., min_length=1, max_length=72, description="Account password")
 
 
 class GoogleLoginRequest(BaseModel):
     """Schema for Google OAuth / Sign-in verification."""
-    credential: Optional[str] = Field(default=None, description="Google ID Token / OIDC credential JWT from Google One Tap or Sign-In button")
-    email: Optional[str] = Field(default=None, min_length=3, max_length=255, description="Google email address")
-    name: Optional[str] = Field(default=None, description="User's display name from Google")
+    credential: str = Field(min_length=1, max_length=8192)
 
 
-class ForgotPasswordRequest(BaseModel):
+class ForgotPasswordRequest(EmailRequest):
     """Schema for password recovery request."""
-    email: str = Field(..., min_length=3, max_length=255, description="Registered account email address")
+
+
+class ResetPasswordRequest(BaseModel):
+    token: str = Field(min_length=43, max_length=43, pattern=r"^[A-Za-z0-9_-]+$")
+    password: str = Field(min_length=12, max_length=72)
+    confirm_password: str = Field(min_length=12, max_length=72)
+
+    @field_validator("password", "confirm_password")
+    @classmethod
+    def validate_password_size(cls, value: str) -> str:
+        return UserRegisterRequest.validate_password_size(value)
 
 
 class UserResponse(BaseModel):

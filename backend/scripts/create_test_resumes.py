@@ -10,7 +10,7 @@ import sys
 from pathlib import Path
 
 # Ensure project root is in sys.path
-PROJECT_ROOT = Path(__file__).resolve().parent.parent
+PROJECT_ROOT = Path(__file__).resolve().parents[2]
 if str(PROJECT_ROOT) not in sys.path:
     sys.path.insert(0, str(PROJECT_ROOT))
 
@@ -149,12 +149,9 @@ def _create_minimal_pdf(text: str, output_path: Path):
     return True
 
 
-def generate_all_test_resumes() -> Dict[str, Path]:
-    """Generate all test resumes in data/test_resumes/ and data/resumes/."""
-    target_dir = PROJECT_ROOT / "data" / "test_resumes"
+def generate_all_test_resumes(target_dir: Path = PROJECT_ROOT / "data" / "test_resumes") -> Dict[str, Path]:
+    """Generate the synthetic resume PDFs in the requested directory."""
     target_dir.mkdir(parents=True, exist_ok=True)
-    resumes_dir = PROJECT_ROOT / "data" / "resumes"
-    resumes_dir.mkdir(parents=True, exist_ok=True)
 
     path_a = target_dir / "resume_a_aiml.pdf"
     path_b = target_dir / "resume_b_web.pdf"

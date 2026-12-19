@@ -14,16 +14,16 @@ If you already have **Python 3.10+** installed, you can launch the app in 4 comm
 cd internpilot
 
 # 2. Create and activate a virtual environment
-python -m venv venv
+python -m venv run/venv
 # Windows (PowerShell):
-.\venv\Scripts\Activate.ps1
+.\run\venv\Scripts\Activate.ps1
 # Windows (CMD):
-venv\Scripts\activate.bat
+run\venv\Scripts\activate.bat
 # Linux / macOS:
-source venv/bin/activate
+source run/venv/bin/activate
 
 # 3. Install dependencies
-pip install -r requirements.txt
+python -m pip install -r requirements.txt
 
 # 4. Launch the web application
 python main.py --api
@@ -40,7 +40,7 @@ python main.py --api
 | **Python Version** | Python **3.10**, **3.11**, **3.12**, **3.13**, or **3.14** |
 | **Operating System** | Windows 10/11, macOS (Intel/Apple Silicon), or Linux (Ubuntu, Debian, Fedora, etc.) |
 | **Hardware** | Standard laptop or desktop (runs 100% on CPU, **no GPU required**) |
-| **Internet Access** | Only required on initial setup to download packages and the lightweight (~80MB) AI embedding model. After that, the system runs **100% locally and offline**. |
+| **Internet Access** | Required to install dependencies, download the embedding model, and fetch live opportunities. The dashboard, database, and resume parsing run locally. |
 | **Paid API Keys** | **None!** Zero OpenAI, Claude, or Gemini dependencies. All vector embeddings and NLP are local and free. |
 
 ---
@@ -55,8 +55,6 @@ python main.py --api
 
 Navigate into the project folder:
 ```bash
-cd "c:\Users\debas\Desktop\MONIR PRO\internpilot"
-# Or relative path:
 cd internpilot
 ```
 
@@ -69,23 +67,23 @@ A virtual environment ensures project dependencies are isolated and do not confl
 #### On Windows:
 ```powershell
 # Create the virtual environment
-python -m venv venv
+python -m venv run/venv
 
 # Activate in PowerShell:
-.\venv\Scripts\Activate.ps1
+.\run\venv\Scripts\Activate.ps1
 
 # (If PowerShell gives an Execution_Policy error, run this first):
 # Set-ExecutionPolicy -Scope Process -ExecutionPolicy Bypass
 ```
 *If using Windows Command Prompt (`cmd.exe`):*
 ```cmd
-venv\Scripts\activate.bat
+run\venv\Scripts\activate.bat
 ```
 
 #### On macOS / Linux:
 ```bash
-python3 -m venv venv
-source venv/bin/activate
+python3 -m venv run/venv
+source run/venv/bin/activate
 ```
 
 > 💡 **Tip:** When activated, your terminal prompt will show `(venv)` at the beginning.
@@ -98,7 +96,7 @@ Upgrade `pip` and install the project requirements:
 
 ```bash
 python -m pip install --upgrade pip
-pip install -r requirements.txt
+python -m pip install -r requirements.txt
 ```
 
 #### What this installs:
@@ -205,13 +203,13 @@ Then visit: [http://127.0.0.1:8080](http://127.0.0.1:8080)
 
 ### Option C: One-Click Windows Launcher (`run.bat`)
 
-From the root project folder, run the unified launcher:
+From the `internpilot` folder, run the launcher:
 ```cmd
-run.bat
+run\run.bat
 ```
-*(Or simply double-click `run.bat` in Windows File Explorer).*
+*(Or simply double-click [run/run.bat](../run/run.bat) in Windows File Explorer).*
 
-This script automatically checks for Python, creates/activates the virtual environment (`venv`), installs dependencies, copies `.env` if missing, and starts the web application.
+The launcher uses `python` on your PATH to create `run/venv` if needed, installs dependencies on first launch and when `requirements.txt` changes, and starts the web application. If the virtual environment cannot load its core dependencies, the launcher checks the installed Python for those dependencies. Open the dashboard URL printed in the terminal. For optional configuration, copy `.env.example` to `.env` before launching.
 
 ---
 
@@ -219,8 +217,7 @@ This script automatically checks for Python, creates/activates the virtual envir
 
 ### 🔐 System Authentication & Logins
 - **Admin Account**:
-  - **Email**: `admin@careerhub.local`
-  - **Password**: `CareerHubAdmin2026!`
+  - Set `ADMIN_EMAIL` and `ADMIN_PASSWORD` before the first launch. Use a unique password of at least 16 characters and at most 72 UTF-8 bytes.
   - **Access**: Click **"Admin Login"** in the top navigation or navigate to `#tab-admin`. Access the 6 simplified tabs: **Dashboard** (Active Sources, Total Jobs, Verified Jobs, Pending Review, Rejected, Expired), **Sources** (Run, Pause, Edit, Delete), **Verification** (Review Queue), **Jobs**, **Users**, and **System Health**.
 - **Student Demo Account**:
   - **Email**: `default_student@example.com`
@@ -286,9 +283,9 @@ python main.py --sync
 ```
 
 ### 5. Running Automated Tests
-Run the comprehensive test suite (115+ unit and integration tests):
+The test suite uses a temporary database and data directory. From `internpilot`, run:
 ```bash
-python -m pytest tests/ -v
+python -m pytest backend/tests/ -v
 ```
 
 ---
@@ -299,7 +296,7 @@ python -m pytest tests/ -v
 **Solution:** Windows PowerShell restricts scripts by default. Run this command in your PowerShell window, then try activating again:
 ```powershell
 Set-ExecutionPolicy -Scope Process -ExecutionPolicy Bypass
-.\venv\Scripts\Activate.ps1
+.\run\venv\Scripts\Activate.ps1
 ```
 
 ### Q2: `Port 8000 is already in use`
@@ -320,7 +317,7 @@ python main.py --seed-demo
 This resets the SQLite database, restores realistic job opportunities, and re-initializes demo student personas.
 
 ### Q5: Can this app run without an internet connection?
-**Solution:** **Yes!** Once the initial `pip install` and model download are done, the database, matching engine, PDF resume parser, and web dashboard operate 100% locally and completely offline.
+The database, matching engine, PDF resume parser, and dashboard can use local data after setup and model download. Live job collection requires an internet connection.
 
 ---
 
@@ -333,5 +330,23 @@ This resets the SQLite database, restores realistic job opportunities, and re-in
 | **System Diagnostics** | `python main.py --health` |
 | **Reset / Seed Demo Data** | `python main.py --seed-demo` |
 | **Run Ingestion Pipeline** | `python main.py --ingest` |
-| **Run Automated Tests** | `python -m pytest tests/ -v` |
+| **Run Automated Tests** | `python -m pytest backend/tests/ -v` |
 | **Create Admin Account** | `python main.py --create-admin` |
+
+## Live jobs board
+
+Open `/career/jobs` on the running app. InternPilot checks its configured sources
+on startup and every 20 minutes by default. An open jobs page checks sync status
+every 45 seconds and refreshes its current results after a completed run.
+
+- Set `AUTO_INGEST_INTERVAL_MINUTES` to change the schedule. Set it to `0`
+  to disable recurring checks, and set `AUTO_INGEST_ON_STARTUP=False` to skip the initial check.
+- Public Greenhouse boards for Figma and Dropbox are included. Add other supported employer boards
+  as active Company Careers sources using their public Greenhouse jobs API URL,
+  for example `https://boards-api.greenhouse.io/v1/boards/BOARD_TOKEN/jobs`.
+- The live pipeline applies the existing publication checks and extracts skills
+  from employer descriptions for matching. Coverage depends on the configured
+  sources. The sample fallback is disabled by default.
+- Automatic checks require the app process to stay running and reach its sources.
+  A sleeping host pauses checks. Use a persistent database for listings and user
+  records that must survive a redeploy.

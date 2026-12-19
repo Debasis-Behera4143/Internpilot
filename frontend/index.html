@@ -7,7 +7,7 @@
   <link rel="stylesheet" href="/static/css/style.css">
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&display=swap" rel="stylesheet">
+  <link href="https://fonts.googleapis.com/css2?family=DM+Sans:wght@400;500;600;700&family=Instrument+Serif:ital@0;1&display=swap" rel="stylesheet">
 </head>
 <body>
 
@@ -18,14 +18,13 @@
         <div class="brand-symbol">IP</div>
         <div class="brand-title">
           <span class="brand-name">InternPilot</span>
-          <span class="brand-subtitle">Student Career &amp; Opportunity Platform</span>
         </div>
       </div>
 
       <nav>
         <ul class="nav-menu" id="nav-menu">
           <li><button class="nav-link active" data-tab="home" onclick="switchTab('home')">Home</button></li>
-          <li><button class="nav-link" data-tab="jobs" onclick="switchTab('jobs')">Find Opportunities</button></li>
+          <li><button class="nav-link" data-tab="jobs" onclick="switchTab('jobs')">Job board</button></li>
           <li><button class="nav-link" data-tab="recommended" onclick="switchTab('recommended')">Recommended</button></li>
           <li><button class="nav-link" data-tab="saved" onclick="switchTab('saved')">Saved <span class="nav-badge-count" id="badge-saved-count">0</span></button></li>
           <li><button class="nav-link" data-tab="applications" onclick="switchTab('applications')">Applications <span class="nav-badge-count" id="badge-apps-count">0</span></button></li>
@@ -113,9 +112,12 @@
 
     <!-- ==================== TAB 1: HOME ==================== -->
     <section id="tab-home" class="tab-view active">
-      <div class="home-hero-container">
-        <h1 class="hero-heading">Find opportunities<br>that fit your goals.</h1>
-        <p class="hero-subheading">Verified internships, entry-level jobs, and student careers from trusted employers and sources.</p>
+      <div class="home-hero-container career-hero">
+        <div class="career-hero-copy">
+          <div class="hero-eyebrow"><span aria-hidden="true"></span> Verified early-career opportunities</div>
+          <h1 class="hero-heading">Find your <em>first role.</em></h1>
+          <p class="hero-subheading">Discover current internships and jobs sourced from employer career pages and trusted public feeds.</p>
+        </div>
 
         <!-- Large Search Bar -->
         <div class="search-bar-row">
@@ -123,38 +125,26 @@
             <span class="search-input-icon">
               <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="11" cy="11" r="8"></circle><line x1="21" y1="21" x2="16.65" y2="16.65"></line></svg>
             </span>
-            <input type="text" id="home-search-query" class="search-text-input" placeholder="Search by job title, skill, or company" onkeyup="if(event.key==='Enter') executeHomeSearch()">
+            <input type="text" id="home-search-query" maxlength="200" aria-label="Job title, skill, or company" class="search-text-input" placeholder="Search by job title, skill, or company" onkeyup="if(event.key==='Enter') executeHomeSearch()">
           </div>
           <div class="search-input-group">
             <span class="search-input-icon">
               <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M21 10c0 7-9 13-9 13s-9-6-9-13a9 9 0 0 1 18 0z"></path><circle cx="12" cy="10" r="3"></circle></svg>
             </span>
-            <input type="text" id="home-search-location" class="search-text-input" placeholder="Location" onkeyup="if(event.key==='Enter') executeHomeSearch()">
+            <input type="text" id="home-search-location" maxlength="120" aria-label="Location" class="search-text-input" placeholder="Location" onkeyup="if(event.key==='Enter') executeHomeSearch()">
           </div>
           <button class="btn btn-primary" onclick="executeHomeSearch()">Search</button>
         </div>
 
-        <!-- Concise Quick Filters -->
-        <div class="home-quick-filters">
-          <button class="filter-pill active" onclick="quickFilterHome('all')">All</button>
-          <button class="filter-pill" onclick="quickFilterHome('internship')">Internships</button>
-          <button class="filter-pill" onclick="quickFilterHome('job')">Jobs</button>
-          <button class="filter-pill" onclick="quickFilterHome('remote')">Remote</button>
-          <button class="filter-pill" onclick="quickFilterHome('fresher')">Fresher</button>
-          <button class="filter-pill" onclick="quickFilterHome('verified')">Verified</button>
+        <div class="home-quick-filters" aria-label="Browse by type">
+          <button class="btn-link" onclick="quickFilterHome('internship')">Internships <span aria-hidden="true">↗</span></button>
+          <button class="btn-link" onclick="quickFilterHome('job')">Jobs <span aria-hidden="true">↗</span></button>
+          <button class="btn-link" onclick="quickFilterHome('remote')">Remote roles <span aria-hidden="true">↗</span></button>
         </div>
 
-        <!-- Real-Time Auto-Ingestion & Live Updates Indicator Banner -->
-        <div id="live-sync-banner" style="display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 0.75rem; background: linear-gradient(90deg, #ecfdf5 0%, #f0fdf4 100%); border: 1px solid #a7f3d0; border-radius: var(--radius-md); padding: 0.65rem 1rem; margin-top: 1.25rem;">
-          <div style="display: flex; align-items: center; gap: 0.65rem;">
-            <span style="display: inline-block; width: 9px; height: 9px; background: #10b981; border-radius: 50%; box-shadow: 0 0 0 3px rgba(16, 185, 129, 0.25); animation: pulse 2s infinite;"></span>
-            <span style="font-size: 0.8125rem; font-weight: 600; color: #065f46;" id="live-sync-status-text">Live Ingestion Active &bull; Auto-syncing every 20m</span>
-            <span style="font-size: 0.75rem; color: #047857;" id="live-sync-last-time"></span>
-          </div>
-          <div style="display: flex; align-items: center; gap: 0.5rem;">
-            <span id="live-sync-new-pill" style="display: none; background: #059669; color: #fff; font-size: 0.7rem; font-weight: 700; padding: 0.15rem 0.5rem; border-radius: 9999px;">NEW JOBS AVAILABLE</span>
-            <button class="btn btn-sm btn-secondary" onclick="triggerFeedRefresh()" style="padding: 0.25rem 0.65rem; font-size: 0.75rem; height: auto;">⚡ Fetch Now</button>
-          </div>
+        <div class="jobs-sync-status" role="status">
+          <span data-feed-status>Checking sync status…</span>
+          <span data-feed-time></span>
         </div>
       </div>
 
@@ -175,45 +165,27 @@
         </div>
       </div>
 
-      <!-- Home Section 1: Recommended for you -->
-      <div class="home-feed-section">
+      <section class="home-feed-section" aria-labelledby="latest-title">
         <div class="results-header-bar">
-          <div>
-            <h2 class="section-title">Recommended for you</h2>
-            <p style="font-size: 0.8125rem; color: var(--text-secondary); margin: 0.15rem 0 0 0;">Opportunities curated from your profile, skills, and interests.</p>
-          </div>
-          <button class="btn-link" onclick="switchTab('recommended')">View all recommendations &rarr;</button>
+          <h2 class="section-title" id="latest-title">Latest listings</h2>
+          <button class="btn-link" onclick="switchTab('jobs')">Open job board <span aria-hidden="true">↗</span></button>
         </div>
-        <div class="opportunities-list" id="home-rec-list">
-          <!-- Rendered via JS -->
-        </div>
-      </div>
+        <div class="opportunities-list" id="home-latest-list"></div>
+      </section>
 
-      <!-- Home Section 2: Latest verified opportunities -->
-      <div class="home-feed-section" style="margin-top: 2.5rem;">
+      <section class="home-feed-section" aria-labelledby="recommended-title">
         <div class="results-header-bar">
-          <div>
-            <h2 class="section-title">Latest verified opportunities</h2>
-            <p style="font-size: 0.8125rem; color: var(--text-secondary); margin: 0.15rem 0 0 0;">Fresh opportunities from trusted employers and sources.</p>
-          </div>
-          <div style="display: flex; gap: 0.75rem; align-items: center;">
-            <button class="btn btn-secondary btn-sm" id="btn-home-refresh-jobs" onclick="triggerFeedRefresh()" title="Check verified channels and feeds for new postings">Refresh Listings</button>
-            <button class="btn-link" onclick="switchTab('jobs')">View all opportunities &rarr;</button>
-          </div>
+          <h2 class="section-title" id="recommended-title">Recommended for you</h2>
+          <button class="btn-link" onclick="switchTab('recommended')">View recommendations <span aria-hidden="true">↗</span></button>
         </div>
-        <div class="opportunities-list" id="home-latest-list">
-          <!-- Rendered via JS -->
-        </div>
-      </div>
-
-      <div class="home-footer-cta">
-        <button class="btn btn-secondary" onclick="switchTab('jobs')">View all opportunities &rarr;</button>
-      </div>
+        <div class="opportunities-list" id="home-rec-list"></div>
+      </section>
     </section>
 
 
     <!-- ==================== TAB 2: FIND OPPORTUNITIES (MAIN FEED) ==================== -->
     <section id="tab-jobs" class="tab-view">
+      <h1 class="jobs-heading">Jobs &amp; internships</h1>
       
       <!-- Top Search & Mobile Filter Bar -->
       <div class="find-opps-search-bar">
@@ -222,13 +194,13 @@
             <span class="search-input-icon">
               <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="11" cy="11" r="8"></circle><line x1="21" y1="21" x2="16.65" y2="16.65"></line></svg>
             </span>
-            <input type="text" id="search-query-input" class="search-text-input" placeholder="Job title, skill, or company" onkeyup="handleSearchInput(event)">
+            <input type="text" id="search-query-input" maxlength="200" aria-label="Job title, skill, or company" class="search-text-input" placeholder="Job title, skill, or company" onkeyup="handleSearchInput(event)">
           </div>
           <div class="search-input-group">
             <span class="search-input-icon">
               <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M21 10c0 7-9 13-9 13s-9-6-9-13a9 9 0 0 1 18 0z"></path><circle cx="12" cy="10" r="3"></circle></svg>
             </span>
-            <input type="text" id="search-location-input" class="search-text-input" placeholder="Location or Remote" onkeyup="handleSearchInput(event)">
+            <input type="text" id="search-location-input" maxlength="120" aria-label="Location" class="search-text-input" placeholder="Location or Remote" onkeyup="handleSearchInput(event)">
           </div>
           <button class="btn btn-primary" onclick="executeSearch()">Search</button>
           <button class="btn-mobile-filter" onclick="openFilterDrawer()">
@@ -241,53 +213,48 @@
         <div class="quick-filters-bar">
           <!-- Types Filter Pills -->
           <div class="filter-pills-list">
-            <span class="filter-pill active" data-filter="all" onclick="setQuickTypeFilter('all')">All</span>
-            <span class="filter-pill" data-filter="job" onclick="setQuickTypeFilter('job')">Jobs</span>
-            <span class="filter-pill" data-filter="internship" onclick="setQuickTypeFilter('internship')">Internships</span>
-            <span class="filter-pill" data-filter="apprenticeship" onclick="setQuickTypeFilter('apprenticeship')">Apprenticeships</span>
-            <span class="filter-pill" data-filter="fulltime" onclick="setQuickTypeFilter('fulltime')">Full-time</span>
-            <span class="filter-pill" data-filter="parttime" onclick="setQuickTypeFilter('parttime')">Part-time</span>
-            <span class="filter-pill" data-filter="remote" onclick="toggleQuickWorkMode('remote')">Remote</span>
-            <span class="filter-pill" data-filter="hybrid" onclick="toggleQuickWorkMode('hybrid')">Hybrid</span>
-            <span class="filter-pill" data-filter="onsite" onclick="toggleQuickWorkMode('onsite')">On-site</span>
-            <span class="filter-pill" data-filter="fresher" onclick="toggleQuickExperience('fresher')">Fresher</span>
-            <span class="filter-pill" data-filter="experienced" onclick="toggleQuickExperience('experienced')">Experienced</span>
+            <button type="button" class="filter-pill active" data-filter="all" onclick="setQuickTypeFilter('all')">All</button>
+            <button type="button" class="filter-pill" data-filter="job" onclick="setQuickTypeFilter('job')">Jobs</button>
+            <button type="button" class="filter-pill" data-filter="internship" onclick="setQuickTypeFilter('internship')">Internships</button>
+            <button type="button" class="filter-pill" data-filter="apprenticeship" onclick="setQuickTypeFilter('apprenticeship')">Apprenticeships</button>
+            <button type="button" class="filter-pill" data-filter="fulltime" onclick="setQuickTypeFilter('fulltime')">Full-time</button>
+            <button type="button" class="filter-pill" data-filter="parttime" onclick="setQuickTypeFilter('parttime')">Part-time</button>
+            <button type="button" class="filter-pill" data-filter="remote" onclick="toggleQuickWorkMode('remote')">Remote</button>
+            <button type="button" class="filter-pill" data-filter="hybrid" onclick="toggleQuickWorkMode('hybrid')">Hybrid</button>
+            <button type="button" class="filter-pill" data-filter="onsite" onclick="toggleQuickWorkMode('onsite')">On-site</button>
+            <button type="button" class="filter-pill" data-filter="fresher" onclick="toggleQuickExperience('fresher')">Fresher</button>
+            <button type="button" class="filter-pill" data-filter="experienced" onclick="toggleQuickExperience('experienced')">Experienced</button>
           </div>
 
           <!-- Dropdowns Row -->
-          <div class="compact-dropdowns-row" style="display: flex; gap: 0.5rem; flex-wrap: wrap; align-items: center; width: 100%; margin-top: 0.75rem; padding-top: 0.75rem; border-top: 1px solid var(--border-color);">
+          <div class="compact-dropdowns-row">
             <div style="min-width: 140px; flex: 1;">
-              <input type="text" id="filter-location-input" class="filter-text-input" placeholder="Location..." onkeyup="if(event.key==='Enter') applyCompactFilters()">
+              <input type="text" id="filter-location-input" maxlength="120" aria-label="Filter by location" class="filter-text-input" placeholder="Location..." onkeyup="if(event.key==='Enter') applyCompactFilters()">
             </div>
             <div style="min-width: 140px; flex: 1;">
-              <input type="text" id="filter-role-input" class="filter-text-input" placeholder="Role / Title..." onkeyup="if(event.key==='Enter') applyCompactFilters()">
+              <input type="text" id="filter-role-input" maxlength="120" aria-label="Filter by title" class="filter-text-input" placeholder="Job title" onkeyup="if(event.key==='Enter') applyCompactFilters()">
             </div>
             <div style="min-width: 140px; flex: 1;">
-              <input type="text" id="filter-skills-input" class="filter-text-input" placeholder="Skills (e.g. Python)..." onkeyup="if(event.key==='Enter') applyCompactFilters()">
+              <input type="text" id="filter-skills-input" maxlength="120" aria-label="Filter by skill" class="filter-text-input" placeholder="Skill, e.g. Python" onkeyup="if(event.key==='Enter') applyCompactFilters()">
             </div>
             <div style="min-width: 140px; flex: 1;">
-              <input type="text" id="filter-company-input" class="filter-text-input" placeholder="Company..." onkeyup="if(event.key==='Enter') applyCompactFilters()">
+              <input type="text" id="filter-company-input" maxlength="120" aria-label="Filter by company" class="filter-text-input" placeholder="Company..." onkeyup="if(event.key==='Enter') applyCompactFilters()">
             </div>
             <div>
-              <select id="filter-salary-select" class="select-dropdown" onchange="applyCompactFilters()">
+              <select id="filter-salary-select" aria-label="Compensation" class="select-dropdown" onchange="applyCompactFilters()">
                 <option value="">Compensation: Any</option>
                 <option value="has_salary">Disclosed stipend/salary</option>
-                <option value="high">High compensation</option>
               </select>
             </div>
             <div>
-              <select id="filter-posted-select" class="select-dropdown" onchange="applyCompactFilters()">
+              <select id="filter-posted-select" aria-label="Date posted" class="select-dropdown" onchange="applyCompactFilters()">
                 <option value="">Posted: Any time</option>
-                <option value="1">Past 24 hours</option>
+                <option value="1">Today</option>
                 <option value="7">Past 7 days</option>
                 <option value="14">Past 14 days</option>
                 <option value="30">Past 30 days</option>
               </select>
             </div>
-            <label class="filter-checkbox-label" style="display: inline-flex; align-items: center; gap: 0.35rem; margin-left: 0.25rem; font-weight: 600; color: var(--success); cursor: pointer;">
-              <input type="checkbox" id="filter-verified-only" checked onchange="applyCompactFilters()">
-              <span>Verified only</span>
-            </label>
             <button class="btn btn-secondary btn-sm" onclick="resetAllFilters()">Reset</button>
             <button class="btn btn-primary btn-sm" onclick="applyCompactFilters()">Filter</button>
           </div>
@@ -299,28 +266,33 @@
 
         <!-- RIGHT: Results Container -->
         <div class="opps-results-column">
+          <p class="jobs-sync-status" role="status">
+            <span data-feed-status>Checking sync status…</span>
+            <span data-feed-time></span>
+          </p>
           <!-- Results Header & Sort Controls -->
           <div class="results-header-bar">
             <div class="results-count-title" style="display: flex; align-items: center; gap: 0.75rem;">
               <span><strong id="results-count-num">0</strong> opportunities</span>
-              <button class="btn btn-secondary btn-sm" id="btn-refresh-feed" onclick="triggerFeedRefresh()" title="Fetch newest job postings from Telegram channels and feeds">
-                Check for New Jobs
+              <button class="btn btn-secondary btn-sm" id="btn-refresh-feed" onclick="triggerFeedRefresh()" title="Reload the latest published listings">
+                Refresh listings
               </button>
             </div>
             <div class="results-controls">
               <span class="sort-label">Sort by:</span>
-              <select id="sort-select" class="select-dropdown" onchange="handleSortChange()">
+              <select id="sort-select" aria-label="Sort results" class="select-dropdown" onchange="handleSortChange()">
                 <option value="newest" selected>Newest</option>
                 <option value="relevance">Most relevant</option>
                 <option value="deadline">Deadline soon</option>
-                <option value="stipend">Highest compensation</option>
+                <option value="stipend">Highest comparable pay (INR)</option>
+                <option value="title">Job title (A-Z)</option>
                 <option value="company">Company (A-Z)</option>
               </select>
             </div>
           </div>
 
           <!-- Opportunity Cards List -->
-          <div class="opportunities-list" id="jobs-cards-list">
+          <div class="opportunities-list" id="jobs-cards-list" aria-live="polite">
             <!-- Rendered via JS -->
           </div>
 
@@ -433,7 +405,7 @@
             <h3 class="form-section-title">Profile Overview</h3>
             <div class="form-group">
               <label class="form-label" for="prof-name">Full Name</label>
-              <input type="text" id="prof-name" class="form-control" required>
+              <input type="text" id="prof-name" maxlength="128" class="form-control" required>
             </div>
             <div class="form-group">
               <label class="form-label" for="prof-email">Email Address</label>
@@ -441,11 +413,11 @@
             </div>
             <div class="form-group">
               <label class="form-label" for="prof-phone">Phone Number</label>
-              <input type="text" id="prof-phone" class="form-control" placeholder="+91 98765 43210">
+              <input type="text" id="prof-phone" maxlength="40" class="form-control" placeholder="+91 98765 43210">
             </div>
             <div class="form-group">
               <label class="form-label" for="prof-bio">Short Summary / Bio</label>
-              <textarea id="prof-bio" class="form-control" rows="2" placeholder="Undergraduate focused on machine learning and backend engineering."></textarea>
+              <textarea id="prof-bio" maxlength="2000" class="form-control" rows="2" placeholder="Undergraduate focused on machine learning and backend engineering."></textarea>
             </div>
           </div>
 
@@ -454,11 +426,11 @@
             <h3 class="form-section-title">Education</h3>
             <div class="form-group">
               <label class="form-label" for="prof-education">Degree</label>
-              <input type="text" id="prof-education" class="form-control" placeholder="B.Tech, B.S., M.Tech">
+              <input type="text" id="prof-education" maxlength="255" class="form-control" placeholder="B.Tech, B.S., M.Tech">
             </div>
             <div class="form-group">
               <label class="form-label" for="prof-branch">Specialization / Major</label>
-              <input type="text" id="prof-branch" class="form-control" placeholder="Computer Science & Engineering">
+              <input type="text" id="prof-branch" maxlength="255" class="form-control" placeholder="Computer Science & Engineering">
             </div>
             <div style="display: grid; grid-template-columns: 1fr 1fr; gap: 0.75rem;">
               <div class="form-group">
@@ -505,7 +477,7 @@
               <label class="form-label">Resume PDF Upload (Automatic Text &amp; Skill Extraction)</label>
               <div style="display: flex; gap: 0.5rem;">
                 <input type="file" id="resume-file-input" accept="application/pdf" class="form-control" style="flex: 1;">
-                <button type="button" class="btn btn-secondary btn-sm" onclick="uploadResume()">Upload &amp; Extract</button>
+                <button type="button" class="btn btn-secondary btn-sm" onclick="uploadResume(event)">Upload &amp; Extract</button>
               </div>
               <span id="resume-upload-status" style="font-size: 0.75rem; color: var(--text-secondary); margin-top: 0.25rem; display: block;"></span>
             </div>
@@ -1418,11 +1390,11 @@
         <div class="modal-body">
           <div class="form-group">
             <label class="form-label" for="app-company">Company</label>
-            <input type="text" id="app-company" class="form-control" required>
+            <input type="text" id="app-company" maxlength="255" class="form-control" required>
           </div>
           <div class="form-group">
             <label class="form-label" for="app-role">Role Title</label>
-            <input type="text" id="app-role" class="form-control" required>
+            <input type="text" id="app-role" maxlength="255" class="form-control" required>
           </div>
           <div class="form-group">
             <label class="form-label" for="app-status">Application Status</label>
@@ -1437,7 +1409,7 @@
           </div>
           <div class="form-group">
             <label class="form-label" for="app-notes">Notes / Next Steps</label>
-            <textarea id="app-notes" class="form-control" rows="2" placeholder="Applied on careers page, referral from college alumni."></textarea>
+            <textarea id="app-notes" maxlength="5000" class="form-control" rows="2" placeholder="Applied on careers page, referral from college alumni."></textarea>
           </div>
         </div>
         <div class="modal-footer">
@@ -1800,31 +1772,38 @@
         </div>
 
         <form id="auth-form" onsubmit="handleAuthSubmit(event)">
+          <div class="form-group" id="auth-name-group" hidden>
+            <label class="form-label" for="auth-name">Full name</label>
+            <div class="auth-input-wrapper">
+              <input id="auth-name" autocomplete="name" minlength="2" maxlength="128">
+            </div>
+          </div>
           <div class="form-group" style="margin-bottom: 1rem;">
             <label class="form-label" for="auth-email">Email Address</label>
             <div class="auth-input-wrapper">
-              <input type="email" id="auth-email" placeholder="name@college.edu" required autocomplete="email">
+              <input type="email" id="auth-email" maxlength="255" placeholder="name@college.edu" required autocomplete="email">
             </div>
           </div>
 
           <div class="form-group" style="margin-bottom: 1rem;">
             <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 0.35rem;">
               <label class="form-label" for="auth-password" style="margin: 0;">Password</label>
-              <a href="javascript:void(0)" onclick="handleForgotPassword()" style="font-size: 0.78rem; color: var(--primary); text-decoration: none;">Forgot password?</a>
             </div>
             <div class="auth-input-wrapper">
-              <input type="password" id="auth-password" placeholder="••••••••" required autocomplete="current-password">
+              <input type="password" id="auth-password" maxlength="72" placeholder="••••••••" required autocomplete="current-password">
               <button type="button" class="password-toggle-btn" onclick="togglePasswordVisibility('auth-password', this)" title="Show/Hide Password">
                 <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M1 12s4-8 11-8 11 8 11 8-4 8-11 8-11-8-11-8z"></path><circle cx="12" cy="12" r="3"></circle></svg>
               </button>
             </div>
           </div>
 
+          <p id="auth-password-help" class="auth-password-help" hidden>Use at least 12 characters. Passwords can contain up to 72 UTF-8 bytes.</p>
+
           <!-- Confirm Password (Only shown in register mode) -->
           <div class="form-group" id="auth-confirm-pw-group" style="display: none; margin-bottom: 1rem;">
             <label class="form-label" for="auth-confirm-password">Confirm Password</label>
             <div class="auth-input-wrapper">
-              <input type="password" id="auth-confirm-password" placeholder="••••••••" autocomplete="new-password">
+              <input type="password" id="auth-confirm-password" minlength="12" maxlength="72" placeholder="••••••••" autocomplete="new-password">
               <button type="button" class="password-toggle-btn" onclick="togglePasswordVisibility('auth-confirm-password', this)" title="Show/Hide Password">
                 <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M1 12s4-8 11-8 11 8 11 8-4 8-11 8-11-8-11-8z"></path><circle cx="12" cy="12" r="3"></circle></svg>
               </button>
@@ -1832,29 +1811,14 @@
           </div>
 
           <!-- Error Alert Banner -->
-          <div id="auth-error-msg" style="display: none; background: #fef2f2; border: 1px solid #fecaca; color: #991b1b; padding: 0.65rem 0.85rem; border-radius: var(--radius-sm); font-size: 0.8125rem; margin-bottom: 1rem;"></div>
+          <div id="auth-error-msg" role="alert" style="display: none; background: #fef2f2; border: 1px solid #fecaca; color: #991b1b; padding: 0.65rem 0.85rem; border-radius: var(--radius-sm); font-size: 0.8125rem; margin-bottom: 1rem;"></div>
 
           <button type="submit" class="btn btn-primary" style="width: 100%; padding: 0.75rem;" id="auth-submit-btn">
             Sign In
           </button>
 
-          <!-- Divider -->
-          <div style="display: flex; align-items: center; width: 100%; margin: 1.25rem 0;">
-            <div style="flex: 1; height: 1px; background: #e2e8f0;"></div>
-            <span style="padding: 0 0.75rem; font-size: 0.75rem; color: #94a3b8; text-transform: uppercase;">or</span>
-            <div style="flex: 1; height: 1px; background: #e2e8f0;"></div>
-          </div>
-
-          <!-- Google Sign-In -->
-          <button type="button" class="btn btn-outline" style="width: 100%; display: flex; align-items: center; justify-content: center; gap: 0.5rem; background: #ffffff; border: 1px solid #cbd5e1; color: #1e293b; font-weight: 500; padding: 0.65rem;" onclick="handleGoogleSignIn()">
-            <svg width="18" height="18" viewBox="0 0 24 24">
-              <path fill="#4285F4" d="M22.56 12.25c0-.78-.07-1.53-.2-2.25H12v4.26h5.92c-.26 1.37-1.04 2.53-2.21 3.31v2.77h3.57c2.08-1.92 3.28-4.74 3.28-8.09z"/>
-              <path fill="#34A853" d="M12 23c2.97 0 5.46-.98 7.28-2.66l-3.57-2.77c-.98.66-2.23 1.06-3.71 1.06-2.86 0-5.29-1.93-6.16-4.53H2.18v2.84C3.99 20.53 7.7 23 12 23z"/>
-              <path fill="#FBBC05" d="M5.84 14.09c-.22-.66-.35-1.36-.35-2.09s.13-1.43.35-2.09V7.06H2.18C1.43 8.55 1 10.22 1 12s.43 3.45 1.18 4.94l2.85-2.22.81-.63z"/>
-              <path fill="#EA4335" d="M12 5.38c1.62 0 3.06.56 4.21 1.64l3.15-3.15C17.45 2.09 14.97 1 12 1 7.7 1 3.99 3.47 2.18 7.06l3.66 2.84c.87-2.6 3.3-4.52 6.16-4.52z"/>
-            </svg>
-            Continue with Google
-          </button>
+          <button type="button" class="btn btn-link recovery-link" id="recovery-link" hidden>Forgot password?</button>
+          <div class="auth-google" id="auth-google" hidden></div>
 
           <!-- Demo Access (Controlled by config flag: #btn-auth-demo) -->
           <button type="button" class="btn-demo-quick" id="btn-auth-demo" onclick="continueAsDemoStudent()" style="display: none;">
@@ -1866,41 +1830,29 @@
             <a href="javascript:void(0)" onclick="toggleAuthMode()" id="auth-toggle-link" style="color: var(--primary); font-weight: 600; text-decoration: none; margin-left: 0.25rem;">Create an account</a>
           </div>
 
-          <div style="font-size: 0.75rem; text-align: center; color: #94a3b8; margin-top: 0.85rem; padding-top: 0.75rem; border-top: 1px dashed #e2e8f0;">
-            <span>Staff / Administrator? </span>
-            <a href="javascript:void(0)" onclick="fillAdminCredentials()" style="color: var(--text-secondary); font-weight: 500; text-decoration: underline;">Use Default Admin Credentials</a>
-          </div>
         </form>
 
       </div>
     </div>
   </div>
 
-  <!-- ==================== FORGOT PASSWORD MODAL ==================== -->
-  <div class="modal-backdrop" id="forgot-password-modal" style="display: none;">
-    <div class="modal-card" style="max-width: 440px;">
-      <div class="modal-header">
-        <h3 class="modal-title" style="margin: 0; font-size: 1.15rem;">Reset your password</h3>
-        <button class="drawer-close-btn" onclick="closeForgotPasswordModal()">✕</button>
+
+
+  <dialog id="password-recovery" aria-labelledby="recovery-title">
+    <form id="recovery-form">
+      <h2 id="recovery-title">Reset your password</h2>
+      <label id="recovery-email-row">Email <input id="recovery-email" type="email" maxlength="255" autocomplete="email"></label>
+      <div id="recovery-password-rows" hidden>
+        <label>New password <input id="recovery-password" type="password" minlength="12" maxlength="72" autocomplete="new-password"></label>
+        <label>Confirm password <input id="recovery-confirm" type="password" minlength="12" maxlength="72" autocomplete="new-password"></label>
       </div>
-      <div class="modal-body" style="padding: 1.5rem;">
-        <p style="font-size: 0.875rem; color: var(--text-secondary); margin-bottom: 1.25rem; line-height: 1.45;">
-          Enter your registered email address. If your account was registered with email and password, we will send you a password reset link.
-        </p>
-        <div class="form-group" style="margin-bottom: 1rem;">
-          <label class="form-label" for="fp-email">Email Address</label>
-          <input type="email" id="fp-email" class="form-control" placeholder="name@college.edu">
-        </div>
-        <div id="fp-msg-box" style="display: none; padding: 0.75rem; border-radius: var(--radius-sm); font-size: 0.8125rem; margin-bottom: 1rem;"></div>
-        <button type="button" class="btn btn-primary" style="width: 100%; justify-content: center;" id="fp-submit-btn" onclick="submitForgotPassword()">
-          Send Reset Instructions
-        </button>
+      <p id="recovery-status" role="status"></p>
+      <div class="recovery-actions">
+        <button type="button" class="btn btn-secondary" id="recovery-close">Close</button>
+        <button type="submit" class="btn btn-primary" id="recovery-submit">Send recovery link</button>
       </div>
-      <div class="modal-footer" style="padding: 0.75rem 1.5rem; justify-content: center; border-top: 1px solid var(--border-color);">
-        <button type="button" class="btn btn-secondary btn-sm" onclick="closeForgotPasswordModal()">Back to Sign In</button>
-      </div>
-    </div>
-  </div>
+    </form>
+  </dialog>
 
   <!-- Toast Notification Container -->
   <div class="toast-container" id="toast-container"></div>

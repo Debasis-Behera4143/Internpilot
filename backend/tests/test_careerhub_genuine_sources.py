@@ -536,6 +536,7 @@ def test_student_feed_verified_only_and_metadata_transparency(client, student_he
         today_iso = date.today().isoformat()
         verified_opp = OpportunityDB(
             id="opp_verified_student_test",
+            approval_status="approved",
             title="Senior Platform Engineer",
             company="GitHub",
             opportunity_type="job",
@@ -556,21 +557,23 @@ def test_student_feed_verified_only_and_metadata_transparency(client, student_he
 
         pending_opp = OpportunityDB(
             id="opp_pending_student_test",
-            title="Secret Pending Role",
+            approval_status="pending",
+            title="Secret Pending Platform Engineer",
             company="Stealth Startup",
             opportunity_type="internship",
             location="Bengaluru",
             apply_url="https://stealth.io/careers/secret",
             source="linkedin",
             status="active",
-            verification_status="PENDING_REVIEW",
+            verification_status="VERIFIED",
             trust_level="IMPORTED_DATA"
         )
         db.merge(pending_opp)
         db.commit()
+        init_db()
 
         # Query student opportunities endpoint
-        res = client.get("/api/opportunities?verified_only=true&limit=200", headers=student_headers)
+        res = client.get("/api/opportunities", params={"q": "platform engineer", "limit": 500}, headers=student_headers)
         assert res.status_code == 200
         items = res.json()
         item_ids = [i["id"] for i in items]

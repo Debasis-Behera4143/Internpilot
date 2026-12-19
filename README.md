@@ -68,71 +68,17 @@ SOURCE → COLLECT → NORMALIZE → EXTRACT STRUCTURED DATA → VALIDATE → DE
 
 ---
 
-## 📂 Project Structure
+## Project layout
 
-```text
-internpilot/
-├── backend/
-│   ├── api/
-│   │   ├── app.py                      # FastAPI application with lifespan management
-│   │   ├── routes_opportunities.py     # Filtered feeds, stats, ingestion, submission
-│   │   ├── routes_matching.py          # AI matching & skill gap endpoints
-│   │   ├── routes_student.py           # Student profile read/update
-│   │   └── routes_applications.py      # Application tracker endpoints
-│   ├── collectors/
-│   │   ├── normalizer.py               # Text, company, location, skill, & URL cleaning
-│   │   ├── telegram_collector.py       # Compliant public channel web preview collector
-│   │   ├── linkedin_collector.py       # Safe adapter for exported files & official API
-│   │   ├── import_collector.py         # CSV & JSON bulk file importer
-│   │   └── __init__.py                 # Exported collector interfaces
-│   ├── database/
-│   │   └── db.py                       # SQLAlchemy models, SQLite engine, indexed schema
-│   ├── models/
-│   │   ├── opportunity.py              # Pydantic & domain Opportunity schema
-│   │   ├── student.py                  # Student profile schema
-│   │   └── application.py              # Application status schema
-│   └── services/
-│       ├── ingestion_service.py        # Orchestration pipeline with failure isolation
-│       ├── deduplication_service.py    # Multi-signal hierarchical deduplication
-│       ├── expiry_service.py           # Cutoff date & staleness lifecycle manager
-│       ├── opportunity_service.py      # SQLite repository & advanced query filters
-│       ├── matching_service.py         # SentenceTransformers semantic matcher
-│       └── student_service.py          # Profile management service
-├── scrapers/
-│   ├── yc.py                           # Y Combinator Work at a Startup scraper
-│   ├── wellfound.py                    # Wellfound open listings scraper
-│   └── internshala.py                  # Internshala internship collector
-├── data/
-│   ├── career_hub.db                   # SQLite production database with indexes
-│   ├── jobs.json                       # Synced JSON opportunity cache
-│   ├── profile.json                    # Default student profile
-│   ├── applications.json               # Synced student applications
-│   └── imports/                        # Directory for CSV/JSON bulk imports
-│       ├── sample_opportunities.csv    # Sample CSV for quick testing
-│       └── sample_opportunities.json   # Sample JSON for quick testing
-├── docs/
-│   ├── 1_SRS.md                        # Complete Software Requirements Specification
-│   ├── 2_TECH_STACK.md                 # Full technology stack & architectural rationale
-│   ├── 3_ARCHITECTURE_AND_FLOW.md      # System architecture & step-by-step Mermaid flowcharts
-│   └── 4_PROJECT_REPORT.md             # Master project report, API catalog & evaluation guide
-├── frontend/
-│   ├── index.html                      # Modern responsive web dashboard
-│   ├── css/style.css                   # Custom responsive CSS
-│   └── js/app.js                       # Frontend state, API integration, modals
-├── tests/
-│   ├── test_normalizer.py              # Unit tests for text & skill normalization
-│   ├── test_deduplication.py           # Unit tests for multi-signal deduplication
-│   ├── test_expiry.py                  # Unit tests for deadline & age expiration
-│   ├── test_import_collector.py        # Unit tests for CSV/JSON parsing
-│   ├── test_collectors_isolation.py    # Tests for collector fault isolation
-│   ├── test_api_ingestion.py           # Integration tests for FastAPI endpoints
-│   ├── test_matching.py                # Tests for local AI cosine similarity
-│   ├── test_skill_gap.py               # Tests for skill gap analysis
-│   └── test_tracker.py                 # Tests for application tracking
-├── main.py                             # Unified CLI & server entrypoint
-├── requirements.txt                    # Project dependencies
-└── README.md
-```
+| Folder | Contents |
+| --- | --- |
+| `frontend/` | Dashboard HTML, CSS, and JavaScript |
+| `backend/` | Python API, collectors, services, maintenance scripts, and tests |
+| `data/` | SQLite database, JSON data, demo fixtures, and imports |
+| `docs/` | Setup, architecture, deployment, and project reference |
+| `run/` | Windows launcher and local Python environment |
+
+From the project root, Windows users can run [run/run.bat](run/run.bat). The CLI entry point is `main.py`, and Render reads `render.yaml` from the root.
 
 ---
 
@@ -150,18 +96,18 @@ cd internpilot
 
 ### 3. Set Up Virtual Environment
 ```bash
-# Windows
-python -m venv venv
-venv\Scripts\activate
+# Windows PowerShell
+python -m venv run/venv
+.\run\venv\Scripts\Activate.ps1
 
 # Linux / macOS
-python3 -m venv venv
-source venv/bin/activate
+python3 -m venv run/venv
+source run/venv/bin/activate
 ```
 
 ### 4. Install Dependencies
 ```bash
-pip install -r requirements.txt
+python -m pip install -r requirements.txt
 ```
 
 *(Optional: If you want to enable live headless browser scraping for dynamic JavaScript sites, run `playwright install chromium`)*
@@ -170,7 +116,7 @@ pip install -r requirements.txt
 
 ## 🚀 Running the Platform
 
-> 📖 **Looking for a detailed setup guide?** See the comprehensive [**Complete Run & Setup Guide (HOW_TO_RUN.md)**](HOW_TO_RUN.md).
+> 📖 **Looking for a detailed setup guide?** See the comprehensive [**Complete Run & Setup Guide (HOW_TO_RUN.md)**](docs/HOW_TO_RUN.md).
 
 ### Start the Web Application & API Server
 ```bash
@@ -259,7 +205,7 @@ curl -X POST "http://127.0.0.1:8000/api/opportunities/submit" \
 The project includes an automated test suite covering all ingestion, normalization, deduplication, expiry, and API operations:
 
 ```bash
-python -m pytest tests/ -v
+python -m pytest backend/tests/ -v
 ```
 
 All 65 unit and integration tests validate:

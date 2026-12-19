@@ -9,7 +9,7 @@ from backend.utils.config import settings
 from backend.utils.security import create_access_token
 
 import pytest
-from scripts.create_test_resumes import generate_all_test_resumes
+from backend.scripts.create_test_resumes import generate_all_test_resumes
 
 client = TestClient(app)
 client.headers["Authorization"] = f"Bearer {create_access_token({'sub': 'default_student', 'email': 'student@example.com', 'role': 'STUDENT'})}"
@@ -19,7 +19,7 @@ RESUMES_DIR = settings.DATA_DIR / "test_resumes"
 @pytest.fixture(scope="session", autouse=True)
 def ensure_test_resumes():
     """Ensure minimal synthetic test PDF fixtures are present in data/test_resumes/."""
-    generate_all_test_resumes()
+    generate_all_test_resumes(RESUMES_DIR)
 
 
 
@@ -107,8 +107,11 @@ def test_upload_empty_file_rejected():
     assert "empty" in response.json()["detail"].lower()
 
 
-def test_upload_valid_pdf_and_apply_to_profile():
-    """Verify uploading a valid PDF and setting apply_to_profile=True updates the profile."""
+def test_upload_valid_pdf_and_apply_to_profile(monkeypatch, tmp_path):
+    """Verify a PDF can be stored and read back from a mounted directory."""
+    mounted_resumes = tmp_path / "resumes"
+    mounted_resumes.mkdir()
+    monkeypatch.setattr(settings, "RESUMES_DIR", mounted_resumes)
     pdf_path = RESUMES_DIR / "resume_a_aiml.pdf"
     with open(pdf_path, "rb") as f:
         file_bytes = f.read()
@@ -121,6 +124,11 @@ def test_upload_valid_pdf_and_apply_to_profile():
     res_data = response.json()
     assert res_data["status"] == "success"
     assert res_data["applied_to_profile"] is True
+    assert res_data["resume_path"].startswith("data/resumes/")
+    download = client.get("/api/student/resume/download")
+    assert download.status_code == 200
+    assert download.content == file_bytes
+    assert len(list(mounted_resumes.glob("*.pdf"))) == 1
 
     # Verify student profile got updated
     student_res = client.get("/api/student")

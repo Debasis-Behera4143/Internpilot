@@ -234,22 +234,22 @@ All endpoints are served from the asynchronous FastAPI application with automate
 
 ## 7. Testing, Verification & Quality Assurance
 
-The platform features an automated test suite comprising **115+ tests** executed via `pytest`.
+The platform features an automated test suite comprising **333 tests** executed via `pytest`.
 
 ### 7.1 Automated Test Suites Directory
-- `tests/test_normalizer.py`: Tests text normalization, Unicode cleaning, and canonical skill mapping.
-- `tests/test_deduplication.py`: Tests multi-signal URL hash matching and fuzzy title/company deduplication.
-- `tests/test_expiry.py`: Tests deadline detection, date parsing, and age-based expiration flags.
-- `tests/test_matching.py`: Tests 384-dimensional vector cosine similarity and 6-factor hybrid scoring formulas.
-- `tests/test_resume_parser.py`: Tests PDF text extraction, fallback engines, and regex entity recognition.
-- `tests/test_api_ingestion.py`: Integration tests for FastAPI endpoints and JSON serialization.
-- `tests/test_tracker.py`: Tests Kanban lifecycle state transitions and persistence.
-- `tests/test_collectors_isolation.py`: Verifies that a failure in one ingestion collector does not halt the application.
+- `backend/tests/test_normalizer.py`: Tests text normalization, Unicode cleaning, and canonical skill mapping.
+- `backend/tests/test_deduplication.py`: Tests multi-signal URL hash matching and fuzzy title/company deduplication.
+- `backend/tests/test_expiry.py`: Tests deadline detection, date parsing, and age-based expiration flags.
+- `backend/tests/test_matching.py`: Tests 384-dimensional vector cosine similarity and 6-factor hybrid scoring formulas.
+- `backend/tests/test_resume_parser.py`: Tests PDF text extraction, fallback engines, and regex entity recognition.
+- `backend/tests/test_api_ingestion.py`: Integration tests for FastAPI endpoints and JSON serialization.
+- `backend/tests/test_tracker.py`: Tests Kanban lifecycle state transitions and persistence.
+- `backend/tests/test_collectors_isolation.py`: Verifies that a failure in one ingestion collector does not halt the application.
 
 ### 7.2 Running Tests
 Execute the full test suite in the terminal:
 ```bash
-python -m pytest tests/ -v
+python -m pytest backend/tests/ -v
 ```
 
 ### 7.3 System Health Verification
@@ -298,7 +298,7 @@ Unlike commercial AI career tools that transmit resumes to third-party cloud API
 For academic evaluators, professors, or viva reviewers, follow this streamlined 5-minute walkthrough to verify all core capabilities:
 
 ### Step 1: Launch the Application (30 seconds)
-1. Double-click `run.bat` at the project root.
+1. Double-click `run/run.bat` from the project folder.
 2. The launcher verifies Python, initializes the virtual environment, and starts the server.
 3. Open your browser at [http://127.0.0.1:8000](http://127.0.0.1:8000).
 

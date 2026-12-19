@@ -10,17 +10,18 @@ and ingests permitted public career listings respectfully:
 
 import re
 import json
+from html import unescape
 import urllib.parse
 from datetime import date
 from typing import List, Dict, Any, Optional
 import requests
 
+from backend.ai.skill_dictionary import extract_skills_from_text
 from backend.collectors.base_collector import BaseCollector
 from backend.collectors.normalizer import normalize_opportunity
 from backend.models.opportunity import Opportunity
 from backend.models.source import SourceTrustLevel
-from backend.services.company_extractor import resolve_company, canonicalize_company_name
-from backend.utils.url_validator import validate_application_url, is_hostname_safe
+from backend.utils.url_validator import validate_application_url
 from backend.utils.logger import get_logger
 
 logger = get_logger("collector_career_page")
@@ -34,15 +35,25 @@ class CareerPageCollector(BaseCollector):
     # Default configured company career destinations
     DEFAULT_CONFIGS = [
         {
-            "company": "OpenAI",
-            "url": "https://boards-api.greenhouse.io/v1/boards/openai/jobs",
-            "type": "greenhouse_api"
+            "company": "Figma",
+            "url": "https://boards-api.greenhouse.io/v1/boards/figma/jobs",
+            "type": "greenhouse_api",
         },
         {
-            "company": "Anthropic",
-            "url": "https://jobs.lever.co/v0/postings/anthropic",
-            "type": "lever_api"
-        }
+            "company": "Dropbox",
+            "url": "https://boards-api.greenhouse.io/v1/boards/dropbox/jobs",
+            "type": "greenhouse_api",
+        },
+        *[
+            {"company": company, "url": f"https://boards-api.greenhouse.io/v1/boards/{board}/jobs", "type": "greenhouse_api"}
+            for company, board in (
+                ("Stripe", "stripe"),
+                ("Cloudflare", "cloudflare"),
+                ("Databricks", "databricks"),
+                ("MongoDB", "mongodb"),
+                ("GitLab", "gitlab"),
+            )
+        ],
     ]
 
     def __init__(self, targets: Optional[List[Dict[str, Any]]] = None, timeout: int = 10):
@@ -50,6 +61,8 @@ class CareerPageCollector(BaseCollector):
         self.targets = targets or self._load_configured_targets()
         self.timeout = timeout
         self.stats: Dict[str, Dict[str, int]] = {}
+        self.complete_boards: Dict[str, set[str]] = {}
+        self.errors: Dict[str, str] = {}
 
     def _load_configured_targets(self) -> List[Dict[str, Any]]:
         """Load configured career pages from database source registry."""
@@ -66,13 +79,20 @@ class CareerPageCollector(BaseCollector):
                     if s.configuration:
                         try:
                             parsed_cfg = json.loads(s.configuration)
-                            target_url = parsed_cfg.get("url") or parsed_cfg.get("career_url")
+                            target_url = parsed_cfg.get("url") or parsed_cfg.get("career_url") or parsed_cfg.get("target_url")
                             comp_name = parsed_cfg.get("company") or s.name
+                            if "test" in (s.name or "").lower() or "example.com" in (target_url or "").lower():
+                                continue
                             if target_url:
+                                greenhouse = re.fullmatch(
+                                    r"https://boards-api\.greenhouse\.io/v1/boards/[\w-]+/jobs/?",
+                                    target_url,
+                                )
                                 configs.append({
                                     "company": comp_name,
-                                    "url": target_url,
-                                    "source_id": s.id
+                                    "url": target_url.rstrip("/") if greenhouse else target_url,
+                                    "source_id": s.id,
+                                    "type": "greenhouse_api" if greenhouse else "html",
                                 })
                         except Exception:
                             pass
@@ -85,6 +105,8 @@ class CareerPageCollector(BaseCollector):
     def collect(self) -> List[Opportunity]:
         """Iterate over configured company career pages with complete fault isolation."""
         opportunities: List[Opportunity] = []
+        self.complete_boards.clear()
+        self.errors.clear()
         self.logger.info(f"Starting career page collection across {len(self.targets)} configured companies...")
 
         for target in self.targets:
@@ -101,10 +123,13 @@ class CareerPageCollector(BaseCollector):
                 if not is_valid:
                     self.logger.warning(f"Skipping career URL for {comp_name}: {reason}")
                     self.stats[comp_name]["errors"] += 1
+                    self.errors[comp_name] = reason
                     continue
 
                 if target.get("type") == "greenhouse_api":
                     items = self._fetch_greenhouse_api(comp_name, url)
+                    for item in items:
+                        item.source_id = target.get("source_id")
                 elif target.get("type") == "lever_api":
                     items = self._fetch_lever_api(comp_name, url)
                 else:
@@ -117,55 +142,56 @@ class CareerPageCollector(BaseCollector):
             except Exception as e:
                 self.logger.warning(f"Error collecting career page for {comp_name} ({url}): {e}. Continuing with others.")
                 self.stats[comp_name]["errors"] += 1
+                self.errors[comp_name] = str(e)
 
         return opportunities
 
     def _fetch_greenhouse_api(self, company: str, api_url: str) -> List[Opportunity]:
         """Fetch jobs directly from Greenhouse public jobs JSON endpoint."""
+        response = requests.get(
+            api_url, params={"content": "true"},
+            headers={"User-Agent": self.USER_AGENT}, timeout=self.timeout
+        )
+        response.raise_for_status()
+        payload = response.json()
+        jobs = payload["jobs"]
+        if not isinstance(jobs, list):
+            raise ValueError("Unexpected Greenhouse jobs response")
+
         results = []
-        resp = requests.get(api_url, headers={"User-Agent": self.USER_AGENT}, timeout=self.timeout)
-        if resp.status_code == 200:
-            data = resp.json()
-            jobs = data.get("jobs", [])
-            for j in jobs:
-                title = j.get("title", "")
-                if not title:
-                    continue
-                apply_url = j.get("absolute_url") or api_url
-                loc_data = j.get("location", {})
-                loc_name = loc_data.get("name") if isinstance(loc_data, dict) else str(loc_data)
-                
-                # Check student/intern keywords or entry-level
-                is_student = any(k in title.lower() for k in ["intern", "student", "university", "graduate", "engineer", "analyst", "developer", "research"])
-                if is_student:
-                    opp = Opportunity(
-                        title=title,
-                        company=company,
-                        description=f"Official career posting at {company}: {title}",
-                        opportunity_type="internship" if "intern" in title.lower() else "full-time",
-                        skills=["Python", "Engineering", "Problem Solving"],
-                        location=loc_name or "Remote",
-                        remote="remote" in (loc_name or "").lower(),
-                        stipend=None,
-                        salary=None,
-                        experience="Fresher / Student",
-                        eligibility="Undergraduate / Graduate / Entry-level",
-                        deadline=None,
-                        source="COMPANY_CAREERS",
-                        source_url=apply_url,
-                        apply_url=apply_url,
-                        application_url=apply_url,
-                        posted_date=date.today().isoformat(),
-                        status="active",
-                        trust_level=SourceTrustLevel.OFFICIAL_COMPANY.value,
-                        verification_status="VERIFIED",
-                        verification_method="OFFICIAL_COMPANY_SOURCE",
-                        verification_notes=f"Ingested from official {company} career portal",
-                        company_confidence=0.95,
-                        company_evidence=f"Direct official ATS API for {company}",
-                        normalized_company=company
-                    )
-                    results.append(opp)
+        for job in jobs:
+            title = job.get("title")
+            apply_url = job.get("absolute_url")
+            if not title or not apply_url or ("internal_job_id" in job and job["internal_job_id"] is None):
+                continue
+            location = (job.get("location") or {}).get("name")
+            description = unescape(unescape(job.get("content") or ""))
+            description = re.sub(r"<[^>]+>", " ", description)
+            description = re.sub(r"\s+", " ", description).strip()
+            results.append(Opportunity(
+                title=title,
+                company=company,
+                description=description or f"See the official {company} posting for {title}.",
+                opportunity_type="internship" if re.search(r"\bintern(ship)?\b", title, re.I) else "full-time",
+                skills=extract_skills_from_text(description, max_skills=16),
+                experience="Not specified",
+                eligibility="See the employer posting",
+                location=location or "Not Specified",
+                remote="remote" in (location or "").lower(),
+                source="COMPANY_CAREERS",
+                source_name=api_url,
+                source_url=apply_url,
+                apply_url=apply_url,
+                posted_date=job.get("first_published"),
+                deadline=job.get("application_deadline"),
+                collected_date=date.today().isoformat(),
+                status="active",
+                trust_level=SourceTrustLevel.OFFICIAL_COMPANY.value,
+                verification_method="OFFICIAL_COMPANY_SOURCE",
+            ))
+        # Only complete inventories can establish that a position was removed.
+        if payload.get("meta", {}).get("total") == len(jobs):
+            self.complete_boards[api_url] = {opp.apply_url for opp in results}
         return results
 
     def _fetch_lever_api(self, company: str, api_url: str) -> List[Opportunity]:

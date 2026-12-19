@@ -14,6 +14,30 @@ from backend.utils.logger import get_logger
 logger = get_logger("opportunity_service")
 
 
+def _annual_inr(value: Optional[str], *, monthly_default: bool) -> float:
+    """Sort by the lower end of a comparable INR salary or stipend."""
+    if not value:
+        return 0
+    text = value.strip().lower().replace(",", "")
+    if re.search(r"[$\u20ac\u00a3]|\b(?:usd|eur|gbp|cad|aud|hour|hourly|weekly|one.time)\b", text):
+        return 0
+    amount = re.search(r"(\d+(?:\.\d+)?)\s*(lpa\b|lakhs?\b|lac\b|l\b|k\b|crores?\b)?", text)
+    if not amount:
+        return 0
+    unit = amount[2] or ""
+    if not unit:
+        # A range can attach the magnitude to its upper bound only.
+        end = re.match(r"\s*[-\u2013\u2014]\s*\d+(?:\.\d+)?\s*(lpa\b|lakhs?\b|lac\b|l\b|k\b|crores?\b)", text[amount.end():])
+        if end:
+            unit = end[1]
+    factors = {"k": 1_000, "lpa": 100_000, "lakh": 100_000, "lakhs": 100_000,
+               "lac": 100_000, "l": 100_000, "crore": 10_000_000, "crores": 10_000_000}
+    factor = factors.get(unit, 1)
+    monthly = bool(re.search(r"\b(?:month|monthly|pm)\b", text))
+    yearly = unit == "lpa" or bool(re.search(r"\b(?:annual|annually|annum|year|yearly|pa)\b", text))
+    return float(amount[1]) * factor * (12 if monthly or (monthly_default and not yearly) else 1)
+
+
 def get_all_opportunities(
     query: Optional[str] = None,
     opportunity_type: Optional[str] = None,
@@ -37,12 +61,16 @@ def get_all_opportunities(
     limit: Optional[int] = None,
     offset: int = 0,
     sort_by: Optional[str] = "newest",
-    return_total: bool = False
+    return_total: bool = False,
+    title: Optional[str] = None,
+    opportunity_id: Optional[str] = None,
 ) -> Union[List[Opportunity], Tuple[List[Opportunity], int]]:
     """Retrieve filtered list of opportunities with multi-filter combinations, sorting, and pagination."""
     session = SessionLocal()
     try:
         q = session.query(OpportunityDB)
+        if opportunity_id:
+            q = q.filter(OpportunityDB.id == opportunity_id)
 
         today_str = date.today().isoformat()
 
@@ -99,9 +127,12 @@ def get_all_opportunities(
             if verification_status:
                 q = q.filter(OpportunityDB.verification_status == verification_status.upper())
 
+        if title:
+            q = q.filter(OpportunityDB.title.icontains(title, autoescape=True))
+
         # Company filter
         if company:
-            q = q.filter(OpportunityDB.company.ilike(f"%{company.strip()}%"))
+            q = q.filter(OpportunityDB.company.icontains(company.strip(), autoescape=True))
 
         # Type filter
         if opportunity_type:
@@ -110,8 +141,14 @@ def get_all_opportunities(
                 pass
             elif op_t in ["internship", "internships"]:
                 q = q.filter(OpportunityDB.opportunity_type.ilike("%intern%"))
-            elif op_t in ["job", "jobs", "full-time", "fulltime"]:
-                q = q.filter((OpportunityDB.opportunity_type.ilike("%job%")) | (OpportunityDB.opportunity_type.ilike("%full%")))
+            elif op_t in ["job", "jobs"]:
+                q = q.filter(or_(
+                    OpportunityDB.opportunity_type.ilike("%job%"),
+                    OpportunityDB.opportunity_type.ilike("%full%"),
+                    OpportunityDB.opportunity_type.ilike("%part%"),
+                ))
+            elif op_t in ["full-time", "fulltime"]:
+                q = q.filter(OpportunityDB.opportunity_type.ilike("%full%"))
             elif op_t in ["part-time", "parttime"]:
                 q = q.filter(OpportunityDB.opportunity_type.ilike("%part%"))
             elif op_t in ["apprenticeship", "apprenticeships"]:
@@ -125,17 +162,20 @@ def get_all_opportunities(
 
         # Location filter
         if location:
-            q = q.filter(OpportunityDB.location.ilike(f"%{location.strip()}%"))
+            q = q.filter(OpportunityDB.location.icontains(location.strip(), autoescape=True))
 
-        # Remote / Work mode filter
         if work_mode:
-            wm = work_mode.strip().lower()
-            if wm == "remote":
-                q = q.filter((OpportunityDB.remote == True) | (OpportunityDB.location.ilike("%remote%")))
-            elif wm == "hybrid":
-                q = q.filter((OpportunityDB.location.ilike("%hybrid%")) | (OpportunityDB.description.ilike("%hybrid%")))
-            elif wm in ["on-site", "onsite", "in-office"]:
-                q = q.filter(OpportunityDB.remote == False)
+            mode = work_mode.strip().lower()
+            location_text = func.coalesce(OpportunityDB.location, "")
+            description = func.coalesce(OpportunityDB.description, "")
+            is_hybrid = or_(location_text.ilike("%hybrid%"), description.ilike("%hybrid%"))
+            is_remote = or_(func.coalesce(OpportunityDB.remote, False), location_text.ilike("%remote%"))
+            if mode == "remote":
+                q = q.filter(is_remote, ~is_hybrid)
+            elif mode == "hybrid":
+                q = q.filter(is_hybrid)
+            elif mode in ["on-site", "onsite", "in-office"]:
+                q = q.filter(~is_remote, ~is_hybrid)
         elif remote_only is not None:
             q = q.filter(OpportunityDB.remote == remote_only)
 
@@ -159,12 +199,26 @@ def get_all_opportunities(
                     (OpportunityDB.experience.ilike("%3%"))
                 )
 
-        # Salary / Stipend filter
-        if has_salary:
-            q = q.filter(
-                (OpportunityDB.stipend.isnot(None) & (OpportunityDB.stipend != "")) |
-                (OpportunityDB.salary.isnot(None) & (OpportunityDB.salary != ""))
+        if has_salary is not None:
+            empty_pay = ("", "-", "—", "na", "n/a", "unpaid", "not disclosed", "undisclosed", "not specified")
+            has_pay = or_(*(
+                ~func.lower(func.trim(func.coalesce(column, ""))).in_(empty_pay)
+                for column in (OpportunityDB.salary, OpportunityDB.stipend)
+            ))
+            q = q.filter(has_pay if has_salary else ~has_pay)
+
+        sort_mode = (sort_by or "newest").lower()
+        paginate_in_db = sort_mode == "newest" and not (query or skill or posted_within_days)
+        if paginate_in_db:
+            total_count = q.count() if return_total else None
+            effective_date = func.coalesce(
+                func.nullif(OpportunityDB.posted_date, ""), OpportunityDB.collected_date, ""
             )
+            q = q.order_by(effective_date.desc(), OpportunityDB.created_at.desc(), OpportunityDB.id.desc())
+            if offset > 0:
+                q = q.offset(offset)
+            if limit is not None and limit > 0:
+                q = q.limit(limit)
 
         db_opps = q.all()
         filtered: List[Opportunity] = []
@@ -191,13 +245,11 @@ def get_all_opportunities(
             # Posted recently filter
             if posted_within_days:
                 try:
-                    p_date_str = row.posted_date or row.collected_date
-                    if p_date_str:
-                        p_date = datetime.strptime(p_date_str[:10], "%Y-%m-%d").date()
-                        if (today_date - p_date).days > posted_within_days:
-                            continue
-                except Exception:
-                    pass
+                    posted = date.fromisoformat((row.posted_date or "")[:10])
+                except ValueError:
+                    continue
+                if not 0 <= (today_date - posted).days < posted_within_days:
+                    continue
 
             filtered.append(Opportunity(
                 id=row.id,
@@ -240,11 +292,24 @@ def get_all_opportunities(
                 source_name=getattr(row, "source_name", None),
                 source_message_id=getattr(row, "source_message_id", None),
                 company_url=getattr(row, "company_url", None),
+                company_logo=getattr(row, "company_logo", None),
                 created_at=row.created_at.isoformat() if getattr(row, "created_at", None) else None
             ))
 
-        # In-memory sorts ensuring consistent order
-        sort_mode = (sort_by or "newest").lower()
+        if paginate_in_db:
+            return (filtered, total_count) if return_total else filtered
+
+        # Use recency and ID to break ties consistently across pages.
+        filtered.sort(
+            key=lambda o: (
+                o.posted_date or o.collected_date or "",
+                o.created_at or "",
+                o.id or ""
+            ),
+            reverse=True
+        )
+
+        # Search and filters based on parsed fields still use application-side sorting.
         if sort_mode == "title":
             filtered.sort(key=lambda o: (o.title or "").lower())
         elif sort_mode == "company":
@@ -253,12 +318,11 @@ def get_all_opportunities(
             # Soonest non-expired deadlines first, opportunities without deadline last
             filtered.sort(key=lambda o: (o.deadline is None or o.deadline == "", o.deadline or "9999-99-99"))
         elif sort_mode in ["stipend", "highest_stipend", "salary"]:
-            def _extract_amount(text):
-                if not text:
-                    return 0
-                nums = re.findall(r"\d+", text.replace(",", ""))
-                return int(nums[0]) if nums else 0
-            filtered.sort(key=lambda o: max(_extract_amount(o.stipend), _extract_amount(o.salary)), reverse=True)
+            filtered.sort(
+                key=lambda o: max(_annual_inr(o.salary, monthly_default=False),
+                                  _annual_inr(o.stipend, monthly_default=True)),
+                reverse=True,
+            )
         elif sort_mode in ["relevance", "most_relevant"] and query:
             # Score by query frequency in title and company
             q_lower = query.lower()
@@ -272,17 +336,6 @@ def get_all_opportunities(
                     sc += 3
                 return sc
             filtered.sort(key=_rel_score, reverse=True)
-        else:
-            # Newest first: order by effective date (posted_date or collected_date), then created_at, descending
-            filtered.sort(
-                key=lambda o: (
-                    o.posted_date or o.collected_date or "",
-                    o.created_at or "",
-                    o.id or ""
-                ),
-                reverse=True
-            )
-
         total_count = len(filtered)
 
         # Apply pagination
@@ -420,6 +473,7 @@ def save_opportunity(opp: Opportunity) -> Opportunity:
                 verified_at=norm_opp.verified_at,
                 verified_by=norm_opp.verified_by,
                 verification_notes=norm_opp.verification_notes,
+                verification_checks=norm_opp.verification_checks or "{}",
                 trust_level=norm_opp.trust_level or "UNVERIFIED_EXTERNAL",
                 source_id=norm_opp.source_id,
                 approval_status=norm_opp.approval_status or ("approved" if norm_opp.verification_status == "VERIFIED" else "pending"),
@@ -431,7 +485,8 @@ def save_opportunity(opp: Opportunity) -> Opportunity:
                 rejection_reason=norm_opp.rejection_reason,
                 source_name=norm_opp.source_name,
                 source_message_id=norm_opp.source_message_id,
-                company_url=norm_opp.company_url
+                company_url=norm_opp.company_url,
+                company_logo=norm_opp.company_logo
             )
             session.add(db_row)
         else:
@@ -456,6 +511,8 @@ def save_opportunity(opp: Opportunity) -> Opportunity:
                 existing.source_message_id = norm_opp.source_message_id
             if norm_opp.company_url:
                 existing.company_url = norm_opp.company_url
+            if norm_opp.company_logo:
+                existing.company_logo = norm_opp.company_logo
             if norm_opp.verification_status and norm_opp.verification_status != "UNVERIFIED":
                 existing.verification_status = norm_opp.verification_status
             if norm_opp.verification_method:
@@ -466,6 +523,8 @@ def save_opportunity(opp: Opportunity) -> Opportunity:
                 existing.verified_by = norm_opp.verified_by
             if norm_opp.verification_notes:
                 existing.verification_notes = norm_opp.verification_notes
+            if norm_opp.verification_checks:
+                existing.verification_checks = norm_opp.verification_checks
             if norm_opp.trust_level:
                 existing.trust_level = norm_opp.trust_level
             if norm_opp.source_id:
@@ -476,20 +535,17 @@ def save_opportunity(opp: Opportunity) -> Opportunity:
                 existing.raw_text = norm_opp.raw_text
             if norm_opp.stipend:
                 existing.stipend = norm_opp.stipend
-            if norm_opp.deadline:
+            if (norm_opp.source_name or "").startswith("https://boards-api.greenhouse.io/"):
+                existing.location = norm_opp.location
                 existing.deadline = norm_opp.deadline
-            if norm_opp.posted_date:
+                existing.posted_date = norm_opp.posted_date
+            elif norm_opp.deadline:
+                existing.deadline = norm_opp.deadline
+            elif norm_opp.posted_date:
                 if not existing.posted_date or norm_opp.posted_date > existing.posted_date:
                     existing.posted_date = norm_opp.posted_date
             if norm_opp.collected_date:
                 existing.collected_date = norm_opp.collected_date
-            if existing.verification_status in ("UNVERIFIED", None) and norm_opp.title and norm_opp.company and norm_opp.apply_url:
-                existing.verification_status = "VERIFIED"
-                if not existing.approval_status or existing.approval_status == "pending":
-                    existing.approval_status = "approved"
-                if existing.status not in ("active", "open"):
-                    existing.status = "active"
-
         session.commit()
         return norm_opp
     finally:

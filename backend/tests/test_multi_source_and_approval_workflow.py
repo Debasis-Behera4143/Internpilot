@@ -98,23 +98,28 @@ def test_deduplication_retains_sources_and_urls():
 
 def test_bulk_approval_and_verification_pipeline():
     """Verify bulk approve, bulk verify, and bulk reject operations."""
+    from uuid import uuid4
+
+    run_id = uuid4().hex
     opp_a = Opportunity(
-        id="opp_test_bulk_a",
+        id=f"opp_test_bulk_a_{run_id}",
         title="DevOps Intern A",
-        company="CloudScale",
+        company="Figma",
         description="Kubernetes automation and monitoring.",
-        apply_url="https://cloudscale.io/jobs/1",
-        source="JSON Feed",
+        apply_url="https://job-boards.greenhouse.io/figma/jobs/1",
+        source="COMPANY_CAREERS",
+        source_name="https://boards-api.greenhouse.io/v1/boards/figma/jobs",
         approval_status="pending",
         verification_status="PENDING_REVIEW",
     )
     opp_b = Opportunity(
-        id="opp_test_bulk_b",
+        id=f"opp_test_bulk_b_{run_id}",
         title="DevOps Intern B",
-        company="CloudScale",
+        company="Figma",
         description="Terraform infrastructure.",
-        apply_url="https://cloudscale.io/jobs/2",
-        source="JSON Feed",
+        apply_url="https://job-boards.greenhouse.io/figma/jobs/2",
+        source="COMPANY_CAREERS",
+        source_name="https://boards-api.greenhouse.io/v1/boards/figma/jobs",
         approval_status="pending",
         verification_status="PENDING_REVIEW",
     )

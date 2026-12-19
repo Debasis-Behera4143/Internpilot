@@ -254,10 +254,12 @@ def test_12_valid_company_job():
     """Job with legitimate company and matching official ATS domain evaluates to VERIFIED."""
     final_status, level, checks, reasons = evaluate_opportunity_verification({
         "title": "Software Engineer Intern 2026",
-        "company": "Google",
-        "apply_url": "https://careers.google.com/jobs/results/12345-software-engineer",
+        "company": "Figma",
+        "source": "COMPANY_CAREERS",
+        "source_name": "https://boards-api.greenhouse.io/v1/boards/figma/jobs",
+        "apply_url": "https://job-boards.greenhouse.io/figma/jobs/12345",
         "opportunity_type": "internship",
-        "description": "Join Google engineering team for Summer 2026 internship in Bengaluru.",
+        "description": "Join Figma engineering team for a software internship in Bengaluru.",
         "location": "Bengaluru",
         "deadline": (date.today() + timedelta(days=60)).isoformat(),
         "trust_level": "OFFICIAL_COMPANY"

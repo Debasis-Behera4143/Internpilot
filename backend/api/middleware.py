@@ -13,6 +13,9 @@ _rate_limit_state: Dict[str, Tuple[float, float]] = {}
 # Strict paths requiring rate limiting
 RATE_LIMITED_PATHS = {
     "/api/auth/login": (10, 1.0),       # 10 requests max, refilled 1/sec
+    "/api/auth/forgot-password": (4, 0.05),
+    "/api/auth/reset-password": (6, 0.1),
+    "/api/auth/google": (5, 0.2),
     "/api/auth/register": (5, 0.2),      # 5 requests max, refilled 1 every 5 sec
     "/api/admin/sources": (30, 2.0),     # 30 requests max
     "/api/student/resume": (10, 0.5),    # 10 resume uploads
@@ -67,6 +70,10 @@ class SecurityHeadersMiddleware(BaseHTTPMiddleware):
                     break
 
         response = await call_next(request)
+        if request.headers.get("Authorization") or request.cookies.get("access_token"):
+            response.headers["Cache-Control"] = "private, no-store"
+        if path == "/api/opportunities":
+            response.headers.add_vary_header("Cookie, Authorization")
 
         # 3. Inject Security Headers
         response.headers["X-Content-Type-Options"] = "nosniff"
@@ -79,9 +86,11 @@ class SecurityHeadersMiddleware(BaseHTTPMiddleware):
         response.headers["Content-Security-Policy"] = (
             "default-src 'self'; "
             "img-src 'self' data: https:; "
-            "style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; "
+            "style-src 'self' 'unsafe-inline' https://fonts.googleapis.com https://accounts.google.com/gsi/style; "
             "font-src 'self' https://fonts.gstatic.com; "
-            "script-src 'self' 'unsafe-inline'; "
+            "script-src 'self' 'unsafe-inline' https://accounts.google.com/gsi/client; "
+            "frame-src https://accounts.google.com/gsi/; "
+            "object-src 'none'; base-uri 'self'; frame-ancestors 'none'; "
             "connect-src 'self' https:;"
         )
 

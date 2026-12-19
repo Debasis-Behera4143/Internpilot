@@ -95,9 +95,117 @@ SPAM_CLASSIFICATION_KEYWORDS = [
 ]
 
 
+def _company_key(value: Optional[str]) -> str:
+    return re.sub(r"[^a-z0-9]", "", (value or "").lower())
+
+
+def verify_employer_details(opp: Opportunity, source_row: Optional[SourceRegistryDB] = None) -> Tuple[bool, str]:
+    """Accept only records whose title/details came from a configured employer inventory.
+
+    A social post or an arbitrary URL on a well-known ATS is not sufficient proof.
+    The collector must identify the exact structured board it read and that board must
+    be configured for the same employer.
+    """
+    source_type = str(source_row.type if source_row else opp.source or "").upper()
+    source_inventory = (opp.source_name or "").strip().rstrip("/")
+    parsed_inventory = urllib.parse.urlparse(source_inventory)
+    parsed_apply = urllib.parse.urlparse(opp.apply_url or "")
+
+    if source_type not in {"COMPANY_CAREERS", "ATS_PUBLIC_FEED"}:
+        return False, "Listing details were not obtained from a configured employer career inventory"
+
+    expected_company = None
+    expected_inventory = None
+    if source_row and source_row.configuration:
+        try:
+            config = json.loads(source_row.configuration)
+            expected_company = config.get("company") or source_row.name
+            expected_inventory = config.get("url") or config.get("career_url") or config.get("target_url") or config.get("board_url")
+        except (TypeError, ValueError):
+            return False, "Employer source configuration is malformed"
+
+    if parsed_inventory.hostname == "boards-api.greenhouse.io":
+        match = re.fullmatch(r"/v1/boards/([\w-]+)/jobs", parsed_inventory.path.rstrip("/"))
+        if not match:
+            return False, "Greenhouse inventory URL is not an exact public board endpoint"
+        board = match.group(1).lower()
+        apply_host = (parsed_apply.hostname or "").lower()
+        path_parts = [part.lower() for part in parsed_apply.path.split("/") if part]
+
+        if source_row:
+            if expected_inventory and expected_inventory.rstrip("/") != source_inventory:
+                return False, "Collected inventory does not match the registered employer source"
+        else:
+            from backend.collectors.career_page_collector import CareerPageCollector
+            configured = {
+                item["url"].rstrip("/"): item["company"]
+                for item in CareerPageCollector.DEFAULT_CONFIGS
+                if item.get("type") == "greenhouse_api"
+            }
+            expected_company = configured.get(source_inventory)
+            if not expected_company:
+                return False, "Employer board is not in the configured career-page registry"
+
+        if _company_key(expected_company) != _company_key(opp.company):
+            return False, "Company name does not match the configured employer board"
+        if apply_host in {"job-boards.greenhouse.io", "boards.greenhouse.io"}:
+            if board not in path_parts:
+                return False, "Application destination does not belong to the collected employer board"
+        else:
+            official_domains = {
+                "dropbox": "dropbox.com",
+                "stripe": "stripe.com",
+                "databricks": "databricks.com",
+                "mongodb": "mongodb.com",
+            }
+            official_domain = official_domains.get(_company_key(expected_company))
+            if not official_domain or not (apply_host == official_domain or apply_host.endswith("." + official_domain)):
+                return False, "Application destination is not the configured employer's official domain"
+        if not (opp.title or "").strip() or len((opp.description or "").strip()) < 15:
+            return False, "Employer inventory did not provide sufficient title and job details"
+        return True, "Employer, title and details match the configured structured career inventory"
+
+    return False, "Career source lacks structured employer evidence and requires review"
+
+
+def _apply_publication_gate(
+    db: Session,
+    row: OpportunityDB,
+    reviewer: str,
+    method: str,
+    *,
+    manual_review: bool = False,
+) -> bool:
+    """Apply the same fail-closed gate to every approval path."""
+    candidate = _db_to_opportunity(row)
+    status, _, checks, failures = evaluate_opportunity_verification(
+        candidate, db=db, manual_review=manual_review
+    )
+    row.verification_status = status
+    row.verification_checks = json.dumps(checks)
+    row.verification_notes = "; ".join(failures) or (
+        f"Employer details manually reviewed by {reviewer}"
+        if manual_review else "Employer details verified from structured career inventory"
+    )
+    if status == "VERIFIED":
+        row.approval_status = "approved"
+        row.verification_method = method
+        row.verified_at = datetime.now(timezone.utc).isoformat()
+        row.verified_by = reviewer
+        if row.status not in {"expired", "closed"}:
+            row.status = "active"
+        return True
+    if row.approval_status != "rejected":
+        row.approval_status = "pending"
+    row.verified_at = None
+    row.verified_by = None
+    return False
+
+
 def evaluate_opportunity_verification(
     opp: Opportunity,
-    db: Optional[Session] = None
+    db: Optional[Session] = None,
+    *, manual_review: bool = False
 ) -> Tuple[str, str, Dict[str, Any], List[str]]:
     """Execute the conservative 11-step verification gate on an opportunity.
     
@@ -125,20 +233,7 @@ def evaluate_opportunity_verification(
         close_session = True
 
     if isinstance(opp, dict):
-        opp = Opportunity(
-            title=opp.get("title", ""),
-            company=opp.get("company", ""),
-            apply_url=opp.get("apply_url", ""),
-            application_url=opp.get("application_url") or opp.get("apply_url", ""),
-            opportunity_type=opp.get("opportunity_type", "internship"),
-            description=opp.get("description", ""),
-            location=opp.get("location", "Remote"),
-            deadline=opp.get("deadline"),
-            trust_level=opp.get("trust_level", "UNVERIFIED_EXTERNAL"),
-            source=opp.get("source") or ("telegram" if opp.get("trust_level") == "PUBLIC_TELEGRAM" else "direct"),
-            source_channel=opp.get("source_channel"),
-            source_id=opp.get("source_id")
-        )
+        opp = Opportunity(**opp)
 
     try:
         source_name = (opp.source or "").strip()
@@ -164,16 +259,18 @@ def evaluate_opportunity_verification(
         # Known pre-configured system source identifiers
         known_sources = [
             "direct", "import", "csv import", "json import", "college submission",
-            "employer submission", "yc", "wellfound", "internshala", "telegram"
+            "employer submission", "company_careers", "yc", "wellfound", "internshala", "telegram"
         ]
 
         if source_row:
             checks["registered_source"] = True
-            checks["active_source"] = (source_row.status == "ACTIVE")
+            checks["active_source"] = (source_row.status in {"ACTIVE", "RUNNING", "SUCCESS"})
             if not checks["active_source"]:
                 failure_reasons.append(f"Source '{source_row.name}' is currently {source_row.status}")
-            checks["valid_source_type"] = True
-        elif any(ks in source_name.lower() for ks in known_sources):
+            checks["valid_source_type"] = source_row.type in {item.value for item in SourceType}
+            if not checks["valid_source_type"]:
+                failure_reasons.append("Source type is not supported")
+        elif not source_id and not source_channel and source_name.lower() in known_sources:
             checks["registered_source"] = True
             checks["active_source"] = True
             checks["valid_source_type"] = True
@@ -203,6 +300,8 @@ def evaluate_opportunity_verification(
 
         if len(title_clean) < 3 or title_clean.lower() in ("untitled", "job", "intern", "hiring"):
             failure_reasons.append("Job title is too short or generic placeholder")
+        elif opp.company_confidence < 0.70:
+            failure_reasons.append("Company confidence is below threshold")
         elif not co_valid:
             failure_reasons.append(co_msg)
         else:
@@ -219,6 +318,11 @@ def evaluate_opportunity_verification(
         else:
             checks["valid_application_url"] = True
             checks["safe_destination_url"] = True
+            if opp.application_url:
+                other_valid, _, other_url = validate_application_url(opp.application_url)
+                if not other_valid or other_url != canon_url:
+                    checks["valid_application_url"] = False
+                    failure_reasons.append("Application URL aliases disagree")
             opp.apply_url = canon_url
 
         # -------------------------------------------------------------
@@ -229,66 +333,27 @@ def evaluate_opportunity_verification(
         # -------------------------------------------------------------
         # 9. Expiry check
         # -------------------------------------------------------------
-        today_iso = date.today().isoformat()
-        if opp.status == "expired":
-            failure_reasons.append("Opportunity status is marked as expired")
-        elif opp.deadline and opp.deadline < today_iso:
-            failure_reasons.append(f"Application deadline ({opp.deadline}) has already passed")
+        from backend.services.expiry_service import is_opportunity_expired, parse_date
+        expired, expiry_reason = is_opportunity_expired(opp)
+        if opp.deadline and not parse_date(opp.deadline):
+            failure_reasons.append("Application deadline is malformed")
+        elif expired:
+            failure_reasons.append(f"Opportunity is not current: {expiry_reason}")
         else:
             checks["expiry_valid"] = True
 
-        # -------------------------------------------------------------
-        # 10. Verification rules & Company Domain Consistency
-        # -------------------------------------------------------------
-        apply_lower = apply_url.lower()
-        is_official_ats = any(dom in apply_lower for dom in OFFICIAL_ATS_DOMAINS)
-        is_official_company = any(dom in apply_lower for dom in OFFICIAL_COMPANY_DOMAINS)
-        is_edu_domain = ".edu" in apply_lower or ".ac.in" in apply_lower or "placement" in apply_lower
-
-        # Company domain consistency check
-        co_slug = re.sub(r"[^a-z0-9]", "", (opp.company or "").lower())
-        parsed_apply = urllib.parse.urlparse(apply_url)
-        apply_host = parsed_apply.hostname or ""
-        apply_path = parsed_apply.path.lower()
-        
-        is_domain_consistent = (
-            is_official_ats or
-            is_official_company or
-            is_edu_domain or
-            (len(co_slug) >= 3 and (co_slug in apply_host or co_slug in apply_path))
-        )
-
-        src_type_upper = (source_row.type.value if source_row and hasattr(source_row.type, "value") else (source_row.type if source_row else source_name)).upper()
-
-        is_telegram = "TELEGRAM" in src_type_upper or "telegram" in source_name.lower() or opp.trust_level == "PUBLIC_TELEGRAM"
-        is_linkedin = "LINKEDIN" in src_type_upper or "linkedin" in source_name.lower()
-
-        if opp.verification_method == "ADMIN_MANUAL_REVIEW":
+        # A caller-supplied method or VERIFIED label is not evidence. Only the
+        # explicit single-record admin action can attest to manual review.
+        if manual_review:
             checks["verification_rule_satisfied"] = True
-        elif is_telegram:
-            # Telegram posts are NOT automatically trusted!
-            # Must have identifiable company, official ATS / company domain, and match domain consistency
-            if (is_official_ats or is_official_company) and is_domain_consistent:
-                checks["verification_rule_satisfied"] = True
-            else:
-                failure_reasons.append("Telegram opportunity points to external destination requiring admin review")
-        elif is_linkedin:
-            # LinkedIn imports must go through exact same pipeline
-            if (is_official_ats or is_official_company) and is_domain_consistent:
-                checks["verification_rule_satisfied"] = True
-            else:
-                failure_reasons.append("LinkedIn imported opportunity requires verified career portal destination or admin manual review")
-        elif ("COLLEGE" in src_type_upper or "EMPLOYER" in src_type_upper):
-            # Employer and college submissions must be manually reviewed by admin
-            failure_reasons.append("Employer/College submission requires administrative manual verification")
-        elif (is_official_ats or is_official_company) and is_domain_consistent:
-            checks["verification_rule_satisfied"] = True
-        elif ("COMPANY_CAREERS" in src_type_upper or "ATS" in src_type_upper) and is_domain_consistent:
-            checks["verification_rule_satisfied"] = True
-        elif "INTERNSHALA_AUTHORIZED" in src_type_upper and is_domain_consistent:
-            checks["verification_rule_satisfied"] = True
-        else:
-            failure_reasons.append("Source trust level or domain consistency requires administrative manual verification")
+        elif all(checks[key] for key in (
+            "registered_source", "active_source", "valid_source_type",
+            "valid_company_title", "valid_application_url", "safe_destination_url", "expiry_valid"
+        )):
+            matched, reason = verify_employer_details(opp, source_row)
+            checks["verification_rule_satisfied"] = matched
+            if not matched:
+                failure_reasons.append(reason)
 
         # -------------------------------------------------------------
         # 11. Required data sanity checks
@@ -347,40 +412,14 @@ def auto_determine_trust_and_verification(
 ) -> Tuple[str, str, Optional[str]]:
     """Determine trust level and initial verification status based on source type & target URL."""
     st_upper = (source_type or "").upper()
-    apply_lower = (apply_url or "").lower()
-    is_official_ats = any(dom in apply_lower for dom in OFFICIAL_ATS_DOMAINS)
-    is_official_comp = any(dom in apply_lower for dom in OFFICIAL_COMPANY_DOMAINS)
-
-    if st_upper in ["COMPANY_CAREERS", "ATS_PUBLIC_FEED"]:
-        return (SourceTrustLevel.OFFICIAL_COMPANY.value, "VERIFIED", "OFFICIAL_COMPANY_SOURCE")
-
-    if "LINKEDIN" in st_upper:
-        if is_official_ats or is_official_comp:
-            return (SourceTrustLevel.IMPORTED_DATA.value, "VERIFIED", "OFFICIAL_ATS_DESTINATION")
-        return (SourceTrustLevel.IMPORTED_DATA.value, "PENDING_REVIEW", None)
-
-    if st_upper in ["INTERNSHALA_AUTHORIZED_OR_IMPORT"]:
-        return (SourceTrustLevel.AUTHORIZED_API.value, "VERIFIED", "AUTHORIZED_PARTNER_FEED")
-
-    if "EMPLOYER" in st_upper:
-        return (SourceTrustLevel.EMPLOYER_SUBMITTED.value, "PENDING_REVIEW", "EMPLOYER_SUBMISSION")
-
-    if "COLLEGE" in st_upper or "PLACEMENT" in st_upper:
-        return (SourceTrustLevel.COLLEGE_SUBMITTED.value, "PENDING_REVIEW", "COLLEGE_PORTAL")
-
-    if "TELEGRAM" in st_upper:
-        if is_official_ats or is_official_comp:
-            return (SourceTrustLevel.UNVERIFIED_EXTERNAL.value, "VERIFIED", "OFFICIAL_ATS_DESTINATION")
-        return (SourceTrustLevel.UNVERIFIED_EXTERNAL.value, "PENDING_REVIEW", None)
-
-    if is_official_ats or is_official_comp:
-        return (SourceTrustLevel.UNVERIFIED_EXTERNAL.value, "VERIFIED", "OFFICIAL_ATS_DESTINATION")
-
-    # If it is a valid web URL, verify it so students can view it
-    if apply_lower.startswith("http://") or apply_lower.startswith("https://"):
-        return (SourceTrustLevel.UNVERIFIED_EXTERNAL.value, "VERIFIED", "VALID_EXTERNAL_DESTINATION")
-
-    return (SourceTrustLevel.UNVERIFIED_EXTERNAL.value, "PENDING_REVIEW", None)
+    trust = {
+        "COMPANY_CAREERS": SourceTrustLevel.OFFICIAL_COMPANY.value,
+        "ATS_PUBLIC_FEED": SourceTrustLevel.ATS_PUBLIC.value,
+        "INTERNSHALA_AUTHORIZED_OR_IMPORT": SourceTrustLevel.AUTHORIZED_API.value,
+        "EMPLOYER_SUBMISSION": SourceTrustLevel.EMPLOYER_SUBMITTED.value,
+        "COLLEGE_SUBMISSION": SourceTrustLevel.COLLEGE_SUBMITTED.value,
+    }.get(st_upper, SourceTrustLevel.UNVERIFIED_EXTERNAL.value)
+    return trust, "PENDING_REVIEW", None
 
 
 def verify_opportunity(
@@ -395,23 +434,9 @@ def verify_opportunity(
     if not opp:
         return None
 
-    now_iso = datetime.now(timezone.utc).isoformat()
-    opp.verification_status = "VERIFIED"
-    opp.verification_method = method
-    opp.verified_at = now_iso
-    opp.verified_by = admin_user
-    opp.verification_notes = notes or f"Verified by {admin_user}"
-
-    # Update checks
-    current_checks = {}
-    if opp.verification_checks:
-        try:
-            current_checks = json.loads(opp.verification_checks)
-        except Exception:
-            pass
-    current_checks["verification_rule_satisfied"] = True
-    current_checks["admin_overridden"] = True
-    opp.verification_checks = json.dumps(current_checks)
+    published = _apply_publication_gate(db, opp, admin_user, method, manual_review=True)
+    if published and notes:
+        opp.verification_notes = notes
 
     db.commit()
     db.refresh(opp)
@@ -421,10 +446,11 @@ def verify_opportunity(
         event_type="VERIFICATION_DECISION",
         actor=admin_user,
         target=opp_id,
-        details={"action": "VERIFY", "method": method, "notes": opp.verification_notes}
+        details={"action": "VERIFY", "method": method, "published": published,
+                 "notes": notes, "checks_result": opp.verification_notes}
     )
 
-    logger.info(f"Opportunity {opp_id} verified by {admin_user} ({method})")
+    logger.info("Verification by %s for %s resulted in %s", admin_user, opp_id, opp.verification_status)
     return _db_to_opportunity(opp)
 
 
@@ -499,27 +525,21 @@ def approve_opportunity(
     if not opp:
         return None
 
-    now_iso = datetime.now(timezone.utc).isoformat()
-    opp.approval_status = "approved"
-    if opp.verification_status in ("UNVERIFIED", "PENDING_REVIEW") and opp.title and opp.company and opp.apply_url:
-        opp.verification_status = "VERIFIED"
-        opp.verification_method = "ADMIN_APPROVED"
-        opp.verified_at = now_iso
-        opp.verified_by = admin_user
-    opp.status = "active"
+    published = _apply_publication_gate(db, opp, admin_user, "ADMIN_MANUAL_REVIEW", manual_review=True)
 
     db.commit()
     db.refresh(opp)
 
     log_audit_event(
         db=db,
-        event_type="OPPORTUNITY_APPROVED",
+        event_type="OPPORTUNITY_APPROVED" if published else "OPPORTUNITY_APPROVAL_HELD",
         actor=admin_user,
         target=opp_id,
-        details={"action": "APPROVE", "notes": notes or f"Approved by {admin_user}"}
+        details={"action": "APPROVE", "notes": notes, "published": published,
+                 "checks_result": opp.verification_notes}
     )
 
-    logger.info(f"Opportunity {opp_id} approved by {admin_user}")
+    logger.info("Approval by %s for %s resulted in %s", admin_user, opp_id, opp.verification_status)
     return _db_to_opportunity(opp)
 
 
@@ -531,16 +551,10 @@ def get_bulk_verification_eligibility(db: Session) -> Dict[str, int]:
     )
     total_pending = pending_query.count()
 
-    # Eligible: Title >= 3 chars, Company != Unknown, company_confidence >= 0.70, apply_url starts with http
-    unknown_comps = ["Unknown", "Unknown Company", "N/A", "NA", "Not specified", "Company"]
-    eligible_count = pending_query.filter(
-        OpportunityDB.title.isnot(None),
-        func.length(OpportunityDB.title) >= 3,
-        OpportunityDB.apply_url.isnot(None),
-        OpportunityDB.apply_url.like("http%"),
-        ~OpportunityDB.company.in_(unknown_comps),
-        (OpportunityDB.company_confidence.is_(None) | (OpportunityDB.company_confidence >= 0.70))
-    ).count()
+    eligible_count = sum(
+        evaluate_opportunity_verification(_db_to_opportunity(row), db)[0] == "VERIFIED"
+        for row in pending_query.all()
+    )
 
     require_review = max(0, total_pending - eligible_count)
 
@@ -568,14 +582,8 @@ def bulk_approve_opportunities(
     now_iso = datetime.now(timezone.utc).isoformat()
 
     for opp in records:
-        opp.approval_status = "approved"
-        opp.status = "active"
-        if opp.verification_status in ("UNVERIFIED", "PENDING_REVIEW") and opp.title and opp.company != "Unknown":
-            opp.verification_status = "VERIFIED"
-            opp.verification_method = "BULK_APPROVED_BY_ADMIN"
-            opp.verified_at = now_iso
-            opp.verified_by = admin_user
-        count += 1
+        if _apply_publication_gate(db, opp, admin_user, "BULK_APPROVED_BY_ADMIN"):
+            count += 1
 
     db.commit()
 
@@ -610,26 +618,10 @@ def bulk_verify_opportunities(
     verified_count = 0
     needs_review_count = 0
     now_iso = datetime.now(timezone.utc).isoformat()
-    unknown_comps = {"unknown", "unknown company", "n/a", "na", "not specified", "company"}
-
     for opp in records:
-        # Conservative Gate Check:
-        has_title = bool(opp.title and len(opp.title.strip()) >= 3)
-        has_company = bool(opp.company and opp.company.strip().lower() not in unknown_comps)
-        has_valid_url = bool(opp.apply_url and opp.apply_url.startswith(("http://", "https://")))
-        conf_ok = getattr(opp, "company_confidence", 1.0) is None or getattr(opp, "company_confidence", 1.0) >= 0.70
-
-        if has_title and has_company and has_valid_url and conf_ok:
-            opp.verification_status = "VERIFIED"
-            opp.approval_status = "approved"
-            opp.verification_method = "BULK_VERIFIED_BY_ADMIN"
-            opp.verified_at = now_iso
-            opp.verified_by = admin_user
-            opp.status = "active"
+        if _apply_publication_gate(db, opp, admin_user, "BULK_VERIFIED_BY_ADMIN"):
             verified_count += 1
         else:
-            opp.verification_status = "PENDING_REVIEW"
-            opp.rejection_reason = "Held for review: Company not established or confidence below threshold"
             needs_review_count += 1
 
     db.commit()
@@ -819,6 +811,7 @@ def _db_to_opportunity(opp: OpportunityDB) -> Opportunity:
         source_channel=opp.source_channel,
         source_url=opp.source_url or "",
         apply_url=opp.apply_url,
+        application_url=opp.application_url,
         posted_date=opp.posted_date,
         collected_date=opp.collected_date or datetime.now(timezone.utc).date().isoformat(),
         status=opp.status or "active",
@@ -832,7 +825,7 @@ def _db_to_opportunity(opp: OpportunityDB) -> Opportunity:
         source_id=opp.source_id,
         approval_status=getattr(opp, "approval_status", None) or ("approved" if getattr(opp, "verification_status", "") == "VERIFIED" else "pending"),
         confidence_score=getattr(opp, "confidence_score", 1.0) or 1.0,
-        company_confidence=getattr(opp, "company_confidence", 1.0) or 1.0,
+        company_confidence=opp.company_confidence if opp.company_confidence is not None else 1.0,
         company_evidence=getattr(opp, "company_evidence", None),
         normalized_company=getattr(opp, "normalized_company", None) or opp.company,
         duplicate_group=getattr(opp, "duplicate_group", None),

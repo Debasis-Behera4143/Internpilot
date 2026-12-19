@@ -4,7 +4,7 @@ Ensures existing JSON files (jobs.json, profile.json, applications.json) are nev
 
 import json
 import hashlib
-from pathlib import Path
+from datetime import date
 from typing import List
 from backend.utils.config import settings
 from backend.utils.logger import get_logger
@@ -77,9 +77,7 @@ def sync_json_to_db():
                 opp_id = opp.id or compute_job_id(opp.company, opp.title, opp.apply_url)
                 opp.id = opp_id
 
-                ver_status = item.get("verification_status") or opp.verification_status or "VERIFIED"
-                if ver_status == "UNVERIFIED" and opp.title and opp.company and opp.apply_url:
-                    ver_status = "VERIFIED"
+                ver_status = item.get("verification_status") or "UNVERIFIED"
 
                 existing = session.query(OpportunityDB).filter_by(id=opp_id).first()
                 if not existing:
@@ -98,6 +96,8 @@ def sync_json_to_db():
                         eligibility=opp.eligibility,
                         deadline=opp.deadline,
                         source=opp.source,
+                        source_name=opp.source_name,
+                        source_id=opp.source_id,
                         source_url=opp.source_url,
                         apply_url=opp.apply_url,
                         application_url=opp.application_url or opp.apply_url,
@@ -105,16 +105,13 @@ def sync_json_to_db():
                         collected_date=opp.collected_date or date.today().isoformat(),
                         status=opp.status or "active",
                         verification_status=ver_status,
-                        verification_method=item.get("verification_method") or "SYNC_VERIFIED",
-                        trust_level=item.get("trust_level") or "OFFICIAL_COMPANY"
+                        verification_method=item.get("verification_method"),
+                        approval_status=opp.approval_status or ("approved" if ver_status == "VERIFIED" else "pending"),
+                        company_logo=opp.company_logo,
+                        trust_level=item.get("trust_level") or "UNVERIFIED_EXTERNAL"
                     )
                     session.add(opp_db)
                 else:
-                    # Upgrade previously unverified genuine records to verified so they display on site
-                    if existing.verification_status in ("UNVERIFIED", None) and ver_status == "VERIFIED":
-                        existing.verification_status = "VERIFIED"
-                        if existing.status not in ("active", "open"):
-                            existing.status = "active"
                     if not existing.posted_date and opp.posted_date:
                         existing.posted_date = opp.posted_date
         except Exception as e:
@@ -173,6 +170,8 @@ def sync_db_to_json():
                 "eligibility": j.eligibility,
                 "deadline": j.deadline,
                 "source": j.source,
+                "source_name": j.source_name,
+                "source_id": j.source_id,
                 "source_url": j.source_url,
                 "link": j.apply_url,
                 "apply_url": j.apply_url,
@@ -180,15 +179,17 @@ def sync_db_to_json():
                 "posted_date": j.posted_date,
                 "collected_date": j.collected_date,
                 "status": j.status,
-                "verification_status": j.verification_status or "VERIFIED",
+                "verification_status": j.verification_status or "UNVERIFIED",
+                "approval_status": j.approval_status,
+                "company_logo": j.company_logo,
                 "verification_method": j.verification_method,
-                "trust_level": j.trust_level or "OFFICIAL_COMPANY"
+                "trust_level": j.trust_level or "UNVERIFIED_EXTERNAL"
             })
         with open(settings.JOBS_PATH, "w", encoding="utf-8") as f:
             json.dump(jobs_list, f, indent=4)
 
-        # Dump applications
-        db_apps = session.query(ApplicationDB).all()
+        # Keep the legacy demo export isolated from private tracker records.
+        db_apps = session.query(ApplicationDB).filter_by(student_id="default_student").all()
         apps_list = []
         for a in db_apps:
             apps_list.append({

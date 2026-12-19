@@ -6,7 +6,6 @@ Operates 100% free and locally on CPU without paid third-party API dependencies.
 import hashlib
 import numpy as np
 from typing import Dict, Union, Any, Optional
-from sklearn.metrics.pairwise import cosine_similarity
 
 from backend.utils.config import settings
 from backend.utils.logger import get_logger
@@ -115,9 +114,8 @@ def calculate_similarity(student_embedding: np.ndarray, job_embedding: np.ndarra
     if student_embedding is None or job_embedding is None:
         return 0.0
 
-    # Ensure 2D shapes for sklearn cosine_similarity
-    s_vec = student_embedding.reshape(1, -1)
-    j_vec = job_embedding.reshape(1, -1)
+    s_vec = student_embedding.ravel()
+    j_vec = job_embedding.ravel()
 
     s_norm = np.linalg.norm(s_vec)
     j_norm = np.linalg.norm(j_vec)
@@ -125,7 +123,7 @@ def calculate_similarity(student_embedding: np.ndarray, job_embedding: np.ndarra
     if s_norm == 0 or j_norm == 0:
         return 0.0
 
-    sim = float(cosine_similarity(s_vec, j_vec)[0][0])
+    sim = float(np.dot(s_vec / s_norm, j_vec / j_norm))
     # Normalize [-1.0, 1.0] to [0.0, 1.0]
     return max(0.0, min(1.0, sim))
 

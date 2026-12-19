@@ -1,10 +1,41 @@
 """Pytest configuration and test authentication setup."""
 
+import os
+from pathlib import Path
+from shutil import copyfile
+from tempfile import TemporaryDirectory
+
 import pytest
+
+# Settings and the database engine are initialized on import. Keep all test
+# writes, including uploads and JSON exports, out of the running app's data.
+_test_dir = TemporaryDirectory(prefix="internpilot-tests-", ignore_cleanup_errors=True)
+_test_data = Path(_test_dir.name)
+_project_data = Path(__file__).resolve().parents[2] / "data"
+for _name in ("demo_students.json", "demo_opportunities_realistic.csv"):
+    copyfile(_project_data / _name, _test_data / _name)
+
+os.environ.update(
+    APP_ENV="testing",
+    DATA_DIR=str(_test_data),
+    DATABASE_URL=f"sqlite:///{(_test_data / 'career_hub.db').as_posix()}",
+    PROFILE_PATH=str(_test_data / "profile.json"),
+    JOBS_PATH=str(_test_data / "jobs.json"),
+    APPLICATIONS_PATH=str(_test_data / "applications.json"),
+    SEEN_JOBS_PATH=str(_test_data / "seen_jobs.json"),
+    AUTO_INGEST_ON_STARTUP="False",
+    AUTO_INGEST_INTERVAL_MINUTES="0",
+)
+
 from fastapi.testclient import TestClient
 from backend.api.app import app
-from backend.database.db import SessionLocal, UserDB, StudentDB
+from backend.database.db import SessionLocal, UserDB, StudentDB, engine
 from backend.utils.security import hash_password, create_access_token
+
+
+def pytest_sessionfinish():
+    engine.dispose()
+    _test_dir.cleanup()
 
 
 @pytest.fixture(scope="session", autouse=True)

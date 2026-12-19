@@ -161,8 +161,12 @@ def start_api_server(port: int = None):
                 break
 
     print(f"\nStarting {settings.APP_NAME} Web Server...")
-    print(f"👉 Web Dashboard: http://{settings.HOST}:{target_port}")
-    print(f"👉 API Docs:      http://{settings.HOST}:{target_port}/docs\n")
+    browser_host = "127.0.0.1" if settings.HOST == "0.0.0.0" else settings.HOST
+    if ":" in browser_host:
+        browser_host = f"[{browser_host}]"
+    base_url = f"http://{browser_host}:{target_port}"
+    print(f"Web Dashboard: {base_url}")
+    print(f"API Docs:      {base_url}/docs\n")
     uvicorn.run("backend.api.app:app", host=settings.HOST, port=target_port, reload=settings.DEBUG)
 
 

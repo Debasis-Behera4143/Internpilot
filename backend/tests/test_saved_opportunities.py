@@ -14,7 +14,7 @@ client.headers["Authorization"] = f"Bearer {create_access_token({'sub': 'default
 
 def test_save_and_list_saved_opportunity():
     """Verify bookmarking an opportunity and listing it."""
-    opps = get_all_opportunities()
+    opps = get_all_opportunities(verified_only=True, approval_status="approved")
     assert len(opps) > 0, "Requires at least one opportunity in DB"
     target_opp = opps[0]
 
@@ -39,7 +39,7 @@ def test_save_and_list_saved_opportunity():
 
 def test_duplicate_save_prevention():
     """Verify saving the same opportunity multiple times is idempotent and creates no duplicate rows."""
-    opps = get_all_opportunities()
+    opps = get_all_opportunities(verified_only=True, approval_status="approved")
     target_opp = opps[0]
 
     # Save twice
@@ -56,7 +56,7 @@ def test_duplicate_save_prevention():
 
 def test_unsave_opportunity():
     """Verify unsaving / removing an opportunity bookmark."""
-    opps = get_all_opportunities()
+    opps = get_all_opportunities(verified_only=True, approval_status="approved")
     target_opp = opps[0]
 
     # Ensure saved first

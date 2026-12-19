@@ -38,6 +38,12 @@ DISALLOWED_SUFFIXES: Tuple[str, ...] = (
 )
 
 # Domains excluded from job application targets (social media, messaging, generic platforms)
+# Reserved, documentation, and placeholder domains (never valid for production opportunities)
+RESERVED_OR_PLACEHOLDER_DOMAINS: Set[str] = {
+    "example.com", "example.org", "example.net", "example.edu",
+    "invalid", "test", "localhost", "demo.com", "placeholder.com"
+}
+
 EXCLUDED_APPLICATION_DOMAINS: Set[str] = {
     "t.me", "telegram.me", "telegram.org",
     "chat.whatsapp.com", "wa.me", "api.whatsapp.com",
@@ -194,6 +200,10 @@ def validate_application_url(url: Optional[str]) -> Tuple[bool, str, Optional[st
         if "joinchat" in path_lower or "/+" in path_lower:
             return False, "Application URL cannot be a Telegram invite link", None
         return False, "Application URL cannot point to a Telegram channel or message. A direct company career portal is required.", None
+
+    for res_dom in RESERVED_OR_PLACEHOLDER_DOMAINS:
+        if host_lower == res_dom or host_lower.endswith(f".{res_dom}"):
+            return False, f"Target URL points to reserved or placeholder domain '{res_dom}'", None
 
     for excl in EXCLUDED_APPLICATION_DOMAINS:
         if host_lower == excl or host_lower.endswith(f".{excl}"):

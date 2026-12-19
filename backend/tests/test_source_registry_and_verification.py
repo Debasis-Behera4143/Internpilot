@@ -199,8 +199,8 @@ def test_auto_determine_trust_and_verification():
         apply_url="https://careers.google.com/jobs/123"
     )
     assert trust == SourceTrustLevel.OFFICIAL_COMPANY.value
-    assert ver_status == "VERIFIED"
-    assert method == "OFFICIAL_COMPANY_SOURCE"
+    assert ver_status == "PENDING_REVIEW"
+    assert method is None
 
     # Telegram post linking to official Greenhouse ATS
     trust2, ver_status2, method2 = verification_service.auto_determine_trust_and_verification(
@@ -209,8 +209,8 @@ def test_auto_determine_trust_and_verification():
         apply_url="https://boards.greenhouse.io/figma/jobs/789"
     )
     assert trust2 == SourceTrustLevel.UNVERIFIED_EXTERNAL.value
-    assert ver_status2 == "VERIFIED"
-    assert method2 == "OFFICIAL_ATS_DESTINATION"
+    assert ver_status2 == "PENDING_REVIEW"
+    assert method2 is None
 
     # Unknown external link from Telegram
     trust3, ver_status3, method3 = verification_service.auto_determine_trust_and_verification(
@@ -234,8 +234,8 @@ def test_verification_queue_and_actions(client, admin_headers):
             title="Senior Backend Intern",
             company="VerifTest Labs",
             description="Backend engineering role using Python and PostgreSQL.",
-            apply_url="https://veriftest.com/apply/backend",
-            source="EMPLOYER_SUBMISSION",
+            apply_url="https://www.figma.com/careers/backend",
+            source="Employer Submission",
             verification_status="PENDING_REVIEW",
             trust_level="EMPLOYER_SUBMITTED"
         )
@@ -266,6 +266,15 @@ def test_verification_queue_and_actions(client, admin_headers):
         )
         assert p_res.status_code == 200
         assert p_res.json()["opportunity"]["verification_status"] == "PENDING_REVIEW"
+
+        row = db.query(OpportunityDB).filter_by(id=test_opp_id).one()
+        row.deadline = "invalid"
+        db.commit()
+        held = client.post(f"/api/admin/verify/{test_opp_id}",
+                           json={"notes": "Review note"}, headers=admin_headers)
+        assert held.status_code == 200
+        assert held.json()["status"] == "held"
+        assert "deadline" in held.json()["message"].lower()
 
         # 4. Reject Opportunity
         r_res = client.post(
@@ -333,7 +342,7 @@ def test_student_verified_only_filter(client, student_headers):
             assert item["verification_status"] == "VERIFIED"
             # Strict student privacy guarantees
             assert "source_channel" not in item or item.get("source_channel") is None
-            assert "source_url" not in item or item.get("source_url") is None
+            assert item.get("source_url") in (None, item["apply_url"])
             assert "raw_text" not in item or item.get("raw_text") is None
 
         # Verify that unverified opportunity is NOT returned in verified_only

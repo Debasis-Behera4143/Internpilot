@@ -8,6 +8,8 @@ from sqlalchemy.orm import Session
 from backend.database.db import get_db, UserDB
 from backend.utils.security import decode_access_token
 
+SESSION_COOKIE = "access_token"
+
 oauth2_scheme = OAuth2PasswordBearer(tokenUrl="/api/auth/login", auto_error=False)
 
 
@@ -18,7 +20,12 @@ def get_token_from_request(request: Request, bearer_token: Optional[str] = None)
     auth_header = request.headers.get("Authorization")
     if auth_header and auth_header.startswith("Bearer "):
         return auth_header[7:].strip()
-    cookie_token = request.cookies.get("access_token")
+    cookie_token = request.cookies.get(SESSION_COOKIE)
+    if cookie_token and request.method not in {"GET", "HEAD", "OPTIONS"}:
+        if request.headers.get("X-InternPilot-Request") != "1":
+            raise HTTPException(status_code=403, detail="Session request verification failed")
+        if request.headers.get("Sec-Fetch-Site") not in {None, "same-origin", "none"}:
+            raise HTTPException(status_code=403, detail="Session request verification failed")
     if cookie_token:
         if isinstance(cookie_token, str) and cookie_token.startswith("Bearer "):
             return cookie_token[7:].strip()
@@ -40,11 +47,13 @@ def get_current_user_optional(
     if not payload:
         return None
     
-    user_id = payload.get("sub") or payload.get("user_id")
+    user_id = payload.get("sub")
     if not user_id:
         return None
     
     user = db.query(UserDB).filter(UserDB.id == user_id, UserDB.is_active == True).first()
+    if user and user.session_version != payload.get("ver"):
+        return None
     return user
 
 
