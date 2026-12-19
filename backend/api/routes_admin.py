@@ -810,10 +810,14 @@ def list_admin_opportunities(
 
 @router.get("/opportunities/eligibility")
 def get_admin_verification_eligibility(
+    approval_only: bool = False,
     admin_user: UserDB = Depends(require_admin),
     db: Session = Depends(get_db)
 ):
     """Retrieve counts of pending opportunities, eligible for verification, and requiring review."""
+    if approval_only:
+        pending_count = db.query(OpportunityDB).filter_by(approval_status="pending").count()
+        return {"status": "success", "data": {"pending_count": pending_count}}
     counts = verification_service.get_bulk_verification_eligibility(db=db)
     return {"status": "success", "data": counts}
 

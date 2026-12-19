@@ -6,6 +6,7 @@ from sqlalchemy import create_engine
 from sqlalchemy.orm import sessionmaker
 
 from backend.database.db import Base, OpportunityDB
+from backend.api.routes_admin import get_admin_verification_eligibility
 from backend.models.opportunity import Opportunity
 from backend.services import verification_service as service
 
@@ -105,6 +106,17 @@ def test_good_destination_and_today_deadline(db):
 def test_bulk_eligibility_uses_same_gate(db):
     record(db, deadline="invalid")
     assert service.get_bulk_verification_eligibility(db)["eligible_for_verification"] == 0
+
+
+def test_bulk_approval_preview_counts_pending_and_reports_held(db):
+    row = record(db, approval_status="pending", deadline="invalid")
+    preview = get_admin_verification_eligibility(approval_only=True, db=db)
+    assert preview["data"] == {"pending_count": 1}
+
+    result = service.bulk_approve_opportunities(db)
+    assert result["approved_count"] == 0
+    assert result["held_count"] == 1
+    assert row.approval_status == "pending"
 
 
 @pytest.mark.parametrize("source", ["TELEGRAM", "WHATSAPP", "COMPANY_CAREERS", "CSV"])

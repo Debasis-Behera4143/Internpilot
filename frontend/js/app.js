@@ -1763,74 +1763,76 @@ function switchAdminSection(secId) {
 async function loadAdminDashboard() {
   try {
     const res = await fetchWithAuth('/api/admin/dashboard');
-    if (res.ok) {
-      const data = await res.json();
-      const metrics = data.metrics || data;
+    const data = await safeApiResponse(res);
+    const metrics = data.metrics || data;
 
-      const setMetric = (id, val) => {
-        const el = document.getElementById(id);
-        if (el) el.textContent = val !== undefined ? val : 0;
-      };
+    const setMetric = (id, val) => {
+      const el = document.getElementById(id);
+      if (el) el.textContent = val !== undefined ? val : 0;
+    };
 
-      setMetric('adm-metric-total', metrics.total_opportunities || metrics.total_jobs);
-      setMetric('adm-metric-pending-approval', metrics.pending_approval !== undefined ? metrics.pending_approval : metrics.pending_review);
-      setMetric('adm-metric-approved', metrics.approved);
-      setMetric('adm-metric-verified', metrics.verified || metrics.verified_jobs);
-      setMetric('adm-metric-needs-review', metrics.needs_review !== undefined ? metrics.needs_review : metrics.pending_review);
-      setMetric('adm-metric-unknown-company', metrics.unknown_company);
-      setMetric('adm-metric-duplicate-candidates', metrics.duplicate_candidates);
-      setMetric('adm-metric-sources-active', metrics.sources_active !== undefined ? metrics.sources_active : metrics.active_sources);
-      setMetric('adm-metric-sources-failed', metrics.sources_failed !== undefined ? metrics.sources_failed : metrics.failed_sources);
-      setMetric('adm-metric-student-users', metrics.student_users !== undefined ? metrics.student_users : 0);
-      setMetric('adm-metric-total-users', metrics.total_users);
-      setMetric('adm-metric-active-users', metrics.active_users);
-      setMetric('adm-metric-total-apps', metrics.total_applications);
-      setMetric('adm-metric-pending-apps', metrics.pending_applications);
+    setMetric('adm-metric-total', metrics.total_opportunities || metrics.total_jobs);
+    setMetric('adm-metric-pending-approval', metrics.pending_approval !== undefined ? metrics.pending_approval : metrics.pending_review);
+    setMetric('adm-metric-approved', metrics.approved);
+    setMetric('adm-metric-verified', metrics.verified || metrics.verified_jobs);
+    setMetric('adm-metric-needs-review', metrics.needs_review !== undefined ? metrics.needs_review : metrics.pending_review);
+    setMetric('adm-metric-unknown-company', metrics.unknown_company);
+    setMetric('adm-metric-duplicate-candidates', metrics.duplicate_candidates);
+    setMetric('adm-metric-sources-active', metrics.sources_active !== undefined ? metrics.sources_active : metrics.active_sources);
+    setMetric('adm-metric-sources-failed', metrics.sources_failed !== undefined ? metrics.sources_failed : metrics.failed_sources);
+    setMetric('adm-metric-student-users', metrics.student_users !== undefined ? metrics.student_users : 0);
+    setMetric('adm-metric-total-users', metrics.total_users);
+    setMetric('adm-metric-active-users', metrics.active_users);
+    setMetric('adm-metric-total-apps', metrics.total_applications);
+    setMetric('adm-metric-pending-apps', metrics.pending_applications);
 
-      // Populate Recently Registered Users table
-      const recentUsers = data.recent_users || [];
-      const userTbody = document.getElementById('admin-recent-users-body');
-      if (userTbody) {
-        if (recentUsers.length === 0) {
-          userTbody.innerHTML = `<tr><td colspan="7" style="text-align: center; padding: 1.5rem; color: var(--text-secondary);">No registered users in database.</td></tr>`;
-        } else {
-          userTbody.innerHTML = recentUsers.map(u => `
-            <tr>
-              <td><strong>${escapeHtml(u.name || u.email.split('@')[0])}</strong></td>
-              <td>${escapeHtml(u.email)}</td>
-              <td><span class="role-tag ${u.role === 'ADMIN' ? 'admin' : ''}">${escapeHtml(u.role)}</span></td>
-              <td>${escapeHtml(u.college || 'N/A')} - ${escapeHtml(u.branch || 'N/A')}</td>
-              <td>${escapeHtml(u.graduation_year || '-')}</td>
-              <td><span style="font-weight: 600;">${u.applications_count || 0}</span> apps</td>
-              <td>${escapeHtml((u.created_at || '').substring(0, 10))}</td>
-            </tr>
-          `).join('');
-        }
+    // Populate Recently Registered Users table
+    const recentUsers = data.recent_users || [];
+    const userTbody = document.getElementById('admin-recent-users-body');
+    if (userTbody) {
+      if (recentUsers.length === 0) {
+        userTbody.innerHTML = `<tr><td colspan="7" style="text-align: center; padding: 1.5rem; color: var(--text-secondary);">No registered users in database.</td></tr>`;
+      } else {
+        userTbody.innerHTML = recentUsers.map(u => `
+          <tr>
+            <td><strong>${escapeHtml(u.name || u.email.split('@')[0])}</strong></td>
+            <td>${escapeHtml(u.email)}</td>
+            <td><span class="role-tag ${u.role === 'ADMIN' ? 'admin' : ''}">${escapeHtml(u.role)}</span></td>
+            <td>${escapeHtml(u.college || 'N/A')} - ${escapeHtml(u.branch || 'N/A')}</td>
+            <td>${escapeHtml(u.graduation_year || '-')}</td>
+            <td><span style="font-weight: 600;">${u.applications_count || 0}</span> apps</td>
+            <td>${escapeHtml((u.created_at || '').substring(0, 10))}</td>
+          </tr>
+        `).join('');
       }
+    }
 
-      // Populate recent activity table
-      const recent = data.recent_opportunities || [];
-      const tbody = document.getElementById('admin-recent-opps-body');
-      if (tbody) {
-        if (recent.length === 0) {
-          tbody.innerHTML = `<tr><td colspan="7" style="text-align: center; padding: 2rem; color: var(--text-secondary);">No recent opportunities logged.</td></tr>`;
-        } else {
-          tbody.innerHTML = recent.map(o => `
-            <tr>
-              <td><strong>${escapeHtml(o.title)}</strong></td>
-              <td>${escapeHtml(o.company)}</td>
-              <td>${escapeHtml(o.source)}</td>
-              <td><span class="badge-status ${o.status === 'active' ? 'active' : ''}">${escapeHtml(o.status)}</span></td>
-              <td><span class="badge-status ${(o.verification_status || '').toLowerCase()}">${escapeHtml(o.verification_status || 'UNVERIFIED')}</span></td>
-              <td>${escapeHtml(getHostname(o.application_url || o.apply_url))}</td>
-              <td>${escapeHtml((o.created_at || '').substring(0, 10))}</td>
-            </tr>
-          `).join('');
-        }
+    // Populate recent activity table
+    const recent = data.recent_opportunities || [];
+    const tbody = document.getElementById('admin-recent-opps-body');
+    if (tbody) {
+      if (recent.length === 0) {
+        tbody.innerHTML = `<tr><td colspan="7" style="text-align: center; padding: 2rem; color: var(--text-secondary);">No recent opportunities logged.</td></tr>`;
+      } else {
+        tbody.innerHTML = recent.map(o => `
+          <tr>
+            <td><strong>${escapeHtml(o.title)}</strong></td>
+            <td>${escapeHtml(o.company)}</td>
+            <td>${escapeHtml(o.source)}</td>
+            <td><span class="badge-status ${o.status === 'active' ? 'active' : ''}">${escapeHtml(o.status)}</span></td>
+            <td><span class="badge-status ${(o.verification_status || '').toLowerCase()}">${escapeHtml(o.verification_status || 'UNVERIFIED')}</span></td>
+            <td>${escapeHtml(getHostname(o.application_url || o.apply_url))}</td>
+            <td>${escapeHtml((o.created_at || '').substring(0, 10))}</td>
+          </tr>
+        `).join('');
       }
     }
   } catch (e) {
-    console.warn('Error loading admin dashboard:', e);
+    const message = `Could not load the admin dashboard. ${e.message}`;
+    for (const id of ['admin-recent-users-body', 'admin-recent-opps-body']) {
+      const table = document.getElementById(id);
+      if (table) table.innerHTML = `<tr><td colspan="7" role="alert">${escapeHtml(message)}</td></tr>`;
+    }
   }
 }
 
@@ -2652,8 +2654,8 @@ function resetAdminOppFilters() {
 async function approveOpportunitySingle(oppId) {
   try {
     const res = await fetchWithAuth(`/api/admin/opportunities/${oppId}/approve`, { method: 'POST' });
-    const data = await res.json();
-    if (!res.ok) throw new Error(data.message || data.detail || 'Approval failed');
+    const data = await safeApiResponse(res);
+    if (data.status === 'error') throw new Error(data.message || 'Approval failed');
     showToast(data.message);
     loadAdminOpportunities(adminOppPageState.page);
     loadAdminDashboard();
@@ -2718,25 +2720,27 @@ async function rejectOpportunitySingle(oppId) {
 // Bulk Modals & Handlers
 async function openBulkApproveModal() {
   const modal = document.getElementById('bulk-approve-modal');
-  const msgEl = document.getElementById('bulk-approve-message');
-  const btn = document.getElementById('btn-confirm-bulk-approve');
-  if (!modal) return;
+  const message = document.getElementById('bulk-approve-message');
+  const button = document.getElementById('btn-confirm-bulk-approve');
+  modal.style.display = 'flex';
+  if (button.getAttribute('aria-busy') === 'true') return;
+  button.disabled = true;
+  button.textContent = 'Approve All';
+  message.textContent = 'Loading pending opportunities?';
 
   try {
-    const res = await fetchWithAuth('/api/admin/opportunities/eligibility');
-    if (res.ok) {
-      const data = await res.json();
-      const counts = data.data || {};
-      const pendingCount = counts.pending_count || 0;
-      if (msgEl) {
-        msgEl.innerHTML = `Approve all <strong>${pendingCount}</strong> currently pending opportunities?`;
-      }
-      if (btn) btn.textContent = `Approve All ${pendingCount}`;
-    }
-  } catch (e) {
-    console.warn('Error fetching counts:', e);
+    const response = await fetchWithAuth('/api/admin/opportunities/eligibility?approval_only=true', {
+      signal: AbortSignal.timeout(10000)
+    });
+    const { data } = await safeApiResponse(response);
+    const pending = data.pending_count;
+    message.textContent = pending
+      ? `Check ${pending} pending opportunities for approval? Listings that fail publication checks will remain unpublished.`
+      : 'There are no pending opportunities to approve.';
+    button.disabled = pending === 0;
+  } catch (error) {
+    message.textContent = `Could not load pending opportunities. ${error.message}`;
   }
-  modal.style.display = 'flex';
 }
 
 function closeBulkApproveModal() {
@@ -2745,20 +2749,33 @@ function closeBulkApproveModal() {
 }
 
 async function executeBulkApprove() {
+  const button = document.getElementById('btn-confirm-bulk-approve');
+  if (button.disabled) return;
+  button.disabled = true;
+  button.setAttribute('aria-busy', 'true');
+  button.textContent = 'Checking opportunities?';
   try {
-    const res = await fetchWithAuth('/api/admin/opportunities/bulk-approve', {
+    const response = await fetchWithAuth('/api/admin/opportunities/bulk-approve', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ reason: 'Bulk approved by administrator' })
+      body: JSON.stringify({ reason: 'Bulk approved by administrator' }),
+      signal: AbortSignal.timeout(120000)
     });
-    const data = await res.json();
-    if (!res.ok) throw new Error(data.detail || 'Bulk approval failed');
+    const data = await safeApiResponse(response);
     closeBulkApproveModal();
-    showToast(`Bulk approved ${data.approved_count || 0} opportunities.`);
-    loadAdminOpportunities(1);
-    loadAdminDashboard();
-  } catch (e) {
-    showToast('Error: ' + e.message);
+    showToast(`Published ${data.approved_count} opportunities. ${data.held_count} held for review.`);
+  } catch (error) {
+    button.disabled = false;
+    showToast(error.name === 'TimeoutError'
+      ? 'Approval is taking longer than expected. Refresh the list to check its status.'
+      : error.message);
+  } finally {
+    button.removeAttribute('aria-busy');
+    button.textContent = 'Approve All';
+    if (state.user?.role === 'ADMIN') {
+      loadAdminOpportunities(1);
+      loadAdminDashboard();
+    }
   }
 }
 
@@ -2770,34 +2787,34 @@ async function openBulkVerifyModal() {
 
   display.innerHTML = 'Analyzing verification eligibility across pending opportunities...';
   modal.style.display = 'flex';
+  btn.disabled = true;
 
   try {
     const res = await fetchWithAuth('/api/admin/opportunities/eligibility');
-    if (res.ok) {
-      const data = await res.json();
-      const counts = data.data || {};
-      const pending = counts.pending_count || 0;
-      const eligible = counts.eligible_for_verification || 0;
-      const requiresReview = counts.requires_review || 0;
+    const data = await safeApiResponse(res);
+    const counts = data.data || {};
+    const pending = counts.total_pending || 0;
+    const eligible = counts.eligible_for_verification || 0;
+    const requiresReview = counts.require_review || 0;
 
-      display.innerHTML = `
-        <div style="display:grid; grid-template-columns: repeat(3, 1fr); gap:0.5rem; text-align:center;">
-          <div style="background:#ffffff; padding:0.5rem; border-radius:4px; border:1px solid #e2e8f0;">
-            <div style="font-size:0.75rem; color:var(--text-muted);">Pending</div>
-            <div style="font-size:1.15rem; font-weight:700; color:#d97706;">${pending}</div>
-          </div>
-          <div style="background:#ffffff; padding:0.5rem; border-radius:4px; border:1px solid #e2e8f0;">
-            <div style="font-size:0.75rem; color:var(--text-muted);">Eligible to Verify</div>
-            <div style="font-size:1.15rem; font-weight:700; color:#2563eb;">${eligible}</div>
-          </div>
-          <div style="background:#ffffff; padding:0.5rem; border-radius:4px; border:1px solid #e2e8f0;">
-            <div style="font-size:0.75rem; color:var(--text-muted);">Requires Review</div>
-            <div style="font-size:1.15rem; font-weight:700; color:#dc2626;">${requiresReview}</div>
-          </div>
+    display.innerHTML = `
+      <div style="display:grid; grid-template-columns: repeat(3, 1fr); gap:0.5rem; text-align:center;">
+        <div style="background:#ffffff; padding:0.5rem; border-radius:4px; border:1px solid #e2e8f0;">
+          <div style="font-size:0.75rem; color:var(--text-muted);">Pending</div>
+          <div style="font-size:1.15rem; font-weight:700; color:#d97706;">${pending}</div>
         </div>
-      `;
-      if (btn) btn.textContent = `Verify All ${eligible} Eligible`;
-    }
+        <div style="background:#ffffff; padding:0.5rem; border-radius:4px; border:1px solid #e2e8f0;">
+          <div style="font-size:0.75rem; color:var(--text-muted);">Eligible to Verify</div>
+          <div style="font-size:1.15rem; font-weight:700; color:#2563eb;">${eligible}</div>
+        </div>
+        <div style="background:#ffffff; padding:0.5rem; border-radius:4px; border:1px solid #e2e8f0;">
+          <div style="font-size:0.75rem; color:var(--text-muted);">Requires Review</div>
+          <div style="font-size:1.15rem; font-weight:700; color:#dc2626;">${requiresReview}</div>
+        </div>
+      </div>
+    `;
+    btn.disabled = eligible === 0;
+    btn.textContent = `Verify All ${eligible} Eligible`;
   } catch (e) {
     display.innerHTML = `<span style="color:var(--danger);">Failed to calculate eligibility: ${escapeHtml(e.message)}</span>`;
   }

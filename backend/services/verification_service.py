@@ -318,7 +318,7 @@ def evaluate_opportunity_verification(
         else:
             checks["valid_application_url"] = True
             checks["safe_destination_url"] = True
-            if opp.application_url:
+            if opp.application_url and opp.application_url.strip() != apply_url:
                 other_valid, _, other_url = validate_application_url(opp.application_url)
                 if not other_valid or other_url != canon_url:
                     checks["valid_application_url"] = False
@@ -596,7 +596,8 @@ def bulk_approve_opportunities(
     )
 
     logger.info(f"Bulk approved {count} opportunities by {admin_user}")
-    return {"status": "success", "approved_count": count, "message": f"Successfully approved {count} opportunities."}
+    return {"status": "success", "approved_count": count, "held_count": len(records) - count,
+            "message": f"Successfully approved {count} opportunities."}
 
 
 def bulk_verify_opportunities(
