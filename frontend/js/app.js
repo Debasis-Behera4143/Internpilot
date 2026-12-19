@@ -3700,13 +3700,16 @@ function showAuthModal(mode = 'login') {
   const registering = mode === 'register';
   const name = document.getElementById('auth-name');
   const password = document.getElementById('auth-password');
+  const confirmation = document.getElementById('auth-confirm-password');
   document.getElementById('auth-name-group').hidden = !registering;
   document.getElementById('auth-password-help').hidden = !registering;
   document.getElementById('auth-error-msg').style.display = 'none';
   name.required = registering;
+  name.disabled = !registering;
   password.minLength = registering ? 12 : 1;
   password.autocomplete = registering ? 'new-password' : 'current-password';
-  document.getElementById('auth-confirm-password').required = registering;
+  confirmation.required = registering;
+  confirmation.disabled = !registering;
   if (modal) modal.style.display = 'flex';
   googleSignInSetup ??= setupGoogleSignIn();
 }
