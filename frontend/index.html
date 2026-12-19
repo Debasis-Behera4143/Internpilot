@@ -520,16 +520,16 @@
 
       <!-- Admin Navigation Subnav Bar -->
       <div class="admin-subnav">
-        <button class="admin-subnav-btn active" onclick="switchAdminSection('dashboard')">Dashboard</button>
-        <button class="admin-subnav-btn" onclick="switchAdminSection('users')">Users</button>
-        <button class="admin-subnav-btn" onclick="switchAdminSection('applications')">Applications</button>
-        <button class="admin-subnav-btn" onclick="switchAdminSection('jobs')">Opportunities</button>
-        <button class="admin-subnav-btn" onclick="switchAdminSection('sources')">Sources</button>
-        <button class="admin-subnav-btn" onclick="switchAdminSection('sync')">⚡ Ingestion &amp; Sync</button>
-        <button class="admin-subnav-btn" onclick="switchAdminSection('verification')">Verification</button>
-        <button class="admin-subnav-btn" onclick="switchAdminSection('analytics')">Analytics</button>
-        <button class="admin-subnav-btn" onclick="switchAdminSection('settings')">Settings</button>
-        <button class="admin-subnav-btn" onclick="switchAdminSection('health')">Health &amp; Security</button>
+        <button class="admin-subnav-btn active" data-section="dashboard" onclick="switchAdminSection('dashboard')">Dashboard</button>
+        <button class="admin-subnav-btn" data-section="users" onclick="switchAdminSection('users')">Users</button>
+        <button class="admin-subnav-btn" data-section="applications" onclick="switchAdminSection('applications')">Applications</button>
+        <button class="admin-subnav-btn" data-section="jobs" onclick="switchAdminSection('jobs')">Opportunities</button>
+        <button class="admin-subnav-btn" data-section="sources" onclick="switchAdminSection('sources')">Sources</button>
+        <button class="admin-subnav-btn" data-section="sync" onclick="switchAdminSection('sync')">⚡ Ingestion &amp; Sync</button>
+        <button class="admin-subnav-btn" data-section="verification" onclick="switchAdminSection('verification')">Verification</button>
+        <button class="admin-subnav-btn" data-section="analytics" onclick="switchAdminSection('analytics')">Analytics</button>
+        <button class="admin-subnav-btn" data-section="settings" onclick="switchAdminSection('settings')">Settings</button>
+        <button class="admin-subnav-btn" data-section="health" onclick="switchAdminSection('health')">Health &amp; Security</button>
       </div>
 
       <!-- 1. Admin Section: Dashboard -->
@@ -1858,6 +1858,6 @@
   <div class="toast-container" id="toast-container"></div>
 
   <!-- App Javascript -->
-  <script src="/static/js/app.js?v=3"></script>
+  <script src="/static/js/app.js?v=4"></script>
 </body>
 </html>

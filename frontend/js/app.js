@@ -9,6 +9,7 @@
 
 const state = {
   activeTab: 'home',
+  pendingTab: null,
   adminSection: 'overview',
   user: null,
   savedIds: new Set(),
@@ -107,20 +108,38 @@ document.addEventListener('DOMContentLoaded', async () => {
 // ==========================================================================
 
 async function fetchWithAuth(url, options = {}) {
+  const user = state.user;
   const headers = new Headers(options.headers);
   headers.set('X-InternPilot-Request', '1');
   try {
     const res = await fetch(url, { ...options, headers });
-    if (res.status === 401 && state.user) {
-      state.user = null;
-      state.savedIds.clear();
-      updateUserInterface();
+    if (res.status === 401 && user && state.user === user) {
+      const tab = state.activeTab;
+      clearSessionUI();
+      if (tab !== 'home' && tab !== 'jobs') switchTab(tab);
     }
     return res;
   } catch (err) {
     console.error('API Network Error:', err);
     throw err;
   }
+}
+
+function clearSessionUI() {
+  state.user = null;
+  state.pendingTab = null;
+  state.savedIds.clear();
+  state.currentRecommendations = [];
+  document.getElementById('badge-apps-count').textContent = '0';
+  document.getElementById('home-rec-list').replaceChildren();
+  document.getElementById('profile-form').reset();
+  closeAccountMenu();
+  closeAddAppModal();
+  closeResumeReviewModal();
+  closeDetailsDrawer();
+  updateSavedBadges();
+  updateUserInterface();
+  if (state.activeTab !== 'home' && state.activeTab !== 'jobs') switchTab('home');
 }
 
 /**
@@ -355,7 +374,7 @@ async function handleFastResumeUpload(event) {
     document.getElementById('rev-college').value = edu.college || '';
     document.getElementById('rev-degree').value = edu.degree || '';
     document.getElementById('rev-branch').value = edu.branch || '';
-    document.getElementById('rev-grad-year').value = edu.graduation_year || 2026;
+    document.getElementById('rev-grad-year').value = edu.graduation_year || '';
 
     const skills = _extractedProfileCache.skills || [];
     document.getElementById('rev-skills').value = skills.join(', ');
@@ -364,7 +383,7 @@ async function handleFastResumeUpload(event) {
     document.getElementById('rev-projects').value = projects.join(', ');
 
     const roles = _extractedProfileCache.preferred_roles || [];
-    document.getElementById('rev-roles').value = roles.join(', ') || 'Software Engineer Intern';
+    document.getElementById('rev-roles').value = roles.join(', ');
 
     const reviewModal = document.getElementById('resume-review-modal');
     if (reviewModal) reviewModal.style.display = 'flex';
@@ -385,7 +404,7 @@ async function confirmExtractedProfile() {
   const college = document.getElementById('rev-college')?.value.trim();
   const degree = document.getElementById('rev-degree')?.value.trim();
   const branch = document.getElementById('rev-branch')?.value.trim();
-  const gradYear = parseInt(document.getElementById('rev-grad-year')?.value, 10) || 2026;
+  const gradYear = parseInt(document.getElementById('rev-grad-year')?.value, 10) || undefined;
   const skills = document.getElementById('rev-skills')?.value.split(',').map(s => s.trim()).filter(Boolean) || [];
   const projects = document.getElementById('rev-projects')?.value.split(',').map(s => s.trim()).filter(Boolean) || [];
   const roles = document.getElementById('rev-roles')?.value.split(',').map(s => s.trim()).filter(Boolean) || [];
@@ -398,15 +417,13 @@ async function confirmExtractedProfile() {
         body: JSON.stringify({
           name: name || state.user?.name,
           email: email || state.user?.email,
-          phone,
-          education: degree || college || 'B.Tech',
-          branch: branch || 'Computer Science & Engineering',
+          phone: phone || undefined,
+          education: degree || college || undefined,
+          branch: branch || undefined,
           graduation_year: gradYear,
           skills,
           projects,
-          preferred_roles: roles.length ? roles : ['Software Engineer Intern'],
-          preferred_locations: ['Remote', 'Bengaluru'],
-          remote_preference: true
+          preferred_roles: roles.length ? roles : undefined
         })
       });
       await safeApiResponse(response);
@@ -453,7 +470,14 @@ async function finishOnboarding() {
   const degree = document.getElementById('ob-education')?.value.trim();
   const branch = document.getElementById('ob-branch')?.value.trim();
   const gradYear = parseInt(document.getElementById('ob-grad-year')?.value, 10) || 2026;
-  const cgpa = parseFloat(document.getElementById('ob-cgpa')?.value) || 8.5;
+  const grade = document.getElementById('ob-cgpa').value.trim();
+  const cgpa = grade ? Number(grade) : null;
+  if (grade && (!Number.isFinite(cgpa) || cgpa < 0 || cgpa > 10)) {
+    nextOnboardingStep(2);
+    showToast('Enter a CGPA between 0 and 10.');
+    document.getElementById('ob-cgpa').focus();
+    return;
+  }
   const skills = document.getElementById('ob-skills')?.value.split(',').map(s => s.trim()).filter(Boolean) || [];
   const projects = document.getElementById('ob-projects')?.value.split(',').map(s => s.trim()).filter(Boolean) || [];
   const roles = document.getElementById('ob-roles')?.value.split(',').map(s => s.trim()).filter(Boolean) || [];
@@ -469,8 +493,8 @@ async function finishOnboarding() {
         body: JSON.stringify({
           name: name || state.user?.name,
           phone,
-          education: degree || college || 'B.Tech',
-          branch,
+          education: degree || college || undefined,
+          branch: branch || undefined,
           graduation_year: gradYear,
           cgpa,
           skills,
@@ -500,9 +524,7 @@ async function handleLogout() {
     showToast(error.message || 'Could not sign out. Please try again.');
     return;
   }
-  state.user = null;
-  state.savedIds.clear();
-  updateUserInterface();
+  clearSessionUI();
   showToast('Signed out successfully.');
   switchTab('home');
 }
@@ -556,6 +578,11 @@ async function switchDemoPersona(personaId) {
 // ==========================================================================
 
 function switchTab(tabId) {
+  if (!state.user && ['recommended', 'saved', 'applications', 'profile', 'onboarding'].includes(tabId)) {
+    state.pendingTab = tabId;
+    showAuthModal('login');
+    return;
+  }
   state.activeTab = tabId;
 
   document.querySelectorAll('.tab-view').forEach(el => el.classList.remove('active'));
@@ -637,8 +664,19 @@ function quickFilterHome(filterType) {
 }
 
 async function loadHomeFeeds() {
+  const user = state.user;
   const recContainer = document.getElementById('home-rec-list');
   const latestContainer = document.getElementById('home-latest-list');
+
+  // Start the public feed independently of personalized scoring.
+  const latestFeed = latestContainer && fetch('/api/opportunities?limit=4&sort_by=newest')
+    .then(async res => {
+      if (res.ok) {
+        const items = await res.json();
+        renderOpportunityCards(latestContainer, Array.isArray(items) ? items : (items.items || []));
+      }
+    })
+    .catch(error => console.warn('Error loading latest verified:', error));
 
   // Load 3 top recommendations
   if (recContainer && state.user) {
@@ -661,25 +699,14 @@ async function loadHomeFeeds() {
           deadline: r.deadline,
           match_score: r.match_score
         }));
-        renderOpportunityCards(recContainer, mapped, true);
+        if (state.user === user) renderOpportunityCards(recContainer, mapped, true);
       }
     } catch (e) {
       console.warn('Error loading home recs:', e);
     }
   }
 
-  // Load 4 latest verified opportunities
-  if (latestContainer) {
-    try {
-      const res = await fetch('/api/opportunities?limit=4&sort_by=newest');
-      if (res.ok) {
-        const items = await res.json();
-        renderOpportunityCards(latestContainer, Array.isArray(items) ? items : (items.items || []));
-      }
-    } catch (e) {
-      console.warn('Error loading latest verified:', e);
-    }
-  }
+  await latestFeed;
 }
 
 // ==========================================================================
@@ -1067,10 +1094,12 @@ async function loadSavedIds() {
     updateSavedBadges();
     return;
   }
+  const user = state.user;
   try {
     const res = await fetchWithAuth('/api/opportunities/saved/ids');
     if (res.ok) {
       const data = await res.json();
+      if (state.user !== user) return;
       state.savedIds = new Set(data.saved_ids || []);
       updateSavedBadges();
     }
@@ -1084,6 +1113,11 @@ function updateSavedBadges() {
   const countNum = document.getElementById('saved-count-num');
   if (badge) badge.textContent = state.savedIds.size;
   if (countNum) countNum.textContent = state.savedIds.size;
+  document.querySelectorAll('.listing-actions button[data-id], #drawer-save-btn[data-id]').forEach(button => {
+    const saved = state.savedIds.has(button.dataset.id);
+    button.textContent = saved ? 'Saved' : 'Save';
+    button.setAttribute('aria-pressed', String(saved));
+  });
 }
 
 async function toggleBookmark(oppId) {
@@ -1112,9 +1146,7 @@ async function toggleBookmark(oppId) {
     }
     updateSavedBadges();
 
-    if (state.activeTab === 'jobs') {
-      renderOpportunityCards(document.getElementById('jobs-cards-list'), state.currentOpportunities);
-    } else if (state.activeTab === 'saved') {
+    if (state.activeTab === 'saved') {
       await loadSavedOpportunities();
     }
   } catch (err) {
@@ -1123,6 +1155,7 @@ async function toggleBookmark(oppId) {
 }
 
 async function loadSavedOpportunities() {
+  const user = state.user;
   const container = document.getElementById('saved-cards-list');
   if (!container) return;
 
@@ -1133,6 +1166,7 @@ async function loadSavedOpportunities() {
     if (!res.ok) throw new Error('Failed to load saved opportunities');
 
     const items = await res.json();
+    if (state.user !== user) return;
     const savedList = Array.isArray(items) ? items : [];
 
     state.savedIds = new Set(savedList.map(o => o.id));
@@ -1260,8 +1294,10 @@ async function openDetailDrawer(oppId) {
 
   const saveBtn = document.getElementById('drawer-save-btn');
   if (saveBtn) {
+    saveBtn.dataset.id = opp.id;
     const isSaved = state.savedIds.has(opp.id);
     saveBtn.textContent = isSaved ? 'Saved' : 'Save';
+    saveBtn.setAttribute('aria-pressed', String(isSaved));
   }
 
   const applyLink = document.getElementById('drawer-apply-link');
@@ -1285,9 +1321,6 @@ function closeDetailsDrawer() {
 function toggleSaveCurrentDrawer() {
   if (state.activeDetailOpp) {
     toggleBookmark(state.activeDetailOpp.id);
-    const saveBtn = document.getElementById('drawer-save-btn');
-    const isSaved = state.savedIds.has(state.activeDetailOpp.id);
-    if (saveBtn) saveBtn.textContent = isSaved ? 'Saved' : 'Save';
   }
 }
 
@@ -1388,6 +1421,7 @@ function closeMatchModal() {
 // ==========================================================================
 
 async function loadApplications() {
+  const user = state.user;
   const tbody = document.getElementById('applications-table-body');
   const countBadge = document.getElementById('badge-apps-count');
   if (!tbody) return;
@@ -1399,6 +1433,7 @@ async function loadApplications() {
     if (!res.ok) throw new Error('Failed to load applications');
 
     const apps = await res.json();
+    if (state.user !== user) return;
     const appList = Array.isArray(apps) ? apps : [];
 
     if (countBadge) countBadge.textContent = appList.length;
@@ -1466,7 +1501,7 @@ async function handleAddAppSubmit(event) {
     });
 
     await safeApiResponse(res);
-
+    document.getElementById('add-app-form').reset();
     closeAddAppModal();
     showToast('Application logged successfully.');
     if (state.activeTab === 'applications') loadApplications();
@@ -1507,11 +1542,13 @@ async function deleteApplication(appId) {
 // ==========================================================================
 
 async function loadProfile() {
+  const user = state.user;
   try {
     const res = await fetchWithAuth('/api/student');
     if (!res.ok) return;
 
     const stud = await res.json();
+    if (state.user !== user) return;
     document.getElementById('prof-name').value = stud.name || '';
     document.getElementById('prof-email').value = stud.email || state.user?.email || '';
     document.getElementById('prof-phone').value = stud.phone || '';
@@ -1519,7 +1556,7 @@ async function loadProfile() {
     document.getElementById('prof-education').value = stud.education || '';
     document.getElementById('prof-branch').value = stud.branch || '';
     document.getElementById('prof-grad-year').value = stud.graduation_year || 2026;
-    document.getElementById('prof-cgpa').value = stud.cgpa || '';
+    document.getElementById('prof-cgpa').value = stud.cgpa ?? '';
     document.getElementById('prof-skills').value = Array.isArray(stud.skills) ? stud.skills.join(', ') : '';
     document.getElementById('prof-projects').value = Array.isArray(stud.projects) ? stud.projects.join(', ') : '';
     document.getElementById('prof-certs').value = Array.isArray(stud.certifications) ? stud.certifications.join(', ') : '';
@@ -1550,7 +1587,13 @@ async function handleProfileSave(event) {
   const education = document.getElementById('prof-education').value.trim();
   const branch = document.getElementById('prof-branch').value.trim();
   const gradYear = parseInt(document.getElementById('prof-grad-year').value, 10) || 2026;
-  const cgpa = parseFloat(document.getElementById('prof-cgpa').value) || null;
+  const grade = document.getElementById('prof-cgpa').value.trim();
+  const cgpa = grade ? Number(grade) : null;
+  if (grade && (!Number.isFinite(cgpa) || cgpa < 0 || cgpa > 10)) {
+    showToast('Enter a CGPA between 0 and 10.');
+    document.getElementById('prof-cgpa').focus();
+    return;
+  }
   const skills = document.getElementById('prof-skills').value.split(',').map(s => s.trim()).filter(Boolean);
   const projects = document.getElementById('prof-projects').value.split(',').map(s => s.trim()).filter(Boolean);
   const certs = document.getElementById('prof-certs').value.split(',').map(s => s.trim()).filter(Boolean);
@@ -1623,7 +1666,7 @@ async function uploadResume(event) {
   formData.append('file', file);
 
   try {
-    const res = await fetchWithAuth('/api/students/resume?apply_to_profile=true', {
+    const res = await fetchWithAuth('/api/student/resume', {
       method: 'POST',
       body: formData
     });
@@ -1648,7 +1691,7 @@ async function uploadResume(event) {
       document.getElementById('rev-college').value = edu.college || '';
       document.getElementById('rev-degree').value = edu.degree || '';
       document.getElementById('rev-branch').value = edu.branch || '';
-      document.getElementById('rev-grad-year').value = edu.graduation_year || 2026;
+      document.getElementById('rev-grad-year').value = edu.graduation_year || '';
 
       const skills = _extractedProfileCache.skills || [];
       document.getElementById('rev-skills').value = skills.join(', ');
@@ -1657,7 +1700,7 @@ async function uploadResume(event) {
       document.getElementById('rev-projects').value = projects.join(', ');
 
       const roles = _extractedProfileCache.preferred_roles || [];
-      document.getElementById('rev-roles').value = roles.join(', ') || 'Software Engineer Intern';
+      document.getElementById('rev-roles').value = roles.join(', ');
 
       const reviewModal = document.getElementById('resume-review-modal');
       if (reviewModal) reviewModal.style.display = 'flex';
@@ -1695,20 +1738,7 @@ function switchAdminSection(secId) {
   if (target) target.style.display = 'block';
 
   document.querySelectorAll('.admin-subnav-btn').forEach(btn => {
-    const text = btn.textContent.toLowerCase();
-    if (text.includes(secId) ||
-        (secId === 'sync' && text.includes('sync')) ||
-        (secId === 'sources' && text.includes('sources')) ||
-        (secId === 'dashboard' && text.includes('dashboard')) ||
-        (secId === 'verification' && text.includes('verification')) ||
-        (secId === 'applications' && text.includes('applications')) ||
-        (secId === 'analytics' && text.includes('analytics')) ||
-        (secId === 'settings' && text.includes('settings')) ||
-        (secId === 'health' && text.includes('health'))) {
-      btn.classList.add('active');
-    } else {
-      btn.classList.remove('active');
-    }
+    btn.classList.toggle('active', btn.dataset.section === secId);
   });
 
   if (secId === 'dashboard') loadAdminDashboard();
@@ -3829,11 +3859,9 @@ function initializePasswordRecovery() {
       });
       const data = await safeApiResponse(response);
       if (token) {
-        state.user = null;
-        state.savedIds.clear();
+        clearSessionUI();
         token = null;
         form.reset();
-        updateUserInterface();
         dialog.close();
         showAuthModal('login');
         showToast('Password updated. Sign in with your new password.');
@@ -3913,6 +3941,8 @@ function showAuthError(message) {
 }
 
 async function finishSignIn(data) {
+  const targetTab = state.pendingTab || state.activeTab;
+  state.pendingTab = null;
   state.user = data.user;
   closeAuthModal();
   updateUserInterface();
@@ -3920,7 +3950,7 @@ async function finishSignIn(data) {
   showToast(data.is_new_user ? 'Account created.' : 'Signed in.');
   if (data.user.role === 'ADMIN') switchTab('admin');
   else if (!data.user.is_onboarded) startOnboardingWizard();
-  else switchTab(state.activeTab);
+  else switchTab(targetTab);
 }
 
 // ==========================================================================
