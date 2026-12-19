@@ -137,7 +137,7 @@ def evaluate_eligibility(
     combined = f"{eligibility_text} {desc}"
 
     # 1. CGPA check
-    cgpa_req = re.search(r"(?:minimum|min|at least)?\s*([6789]\.[0-9])\s*(?:cgpa|gpa)", combined)
+    cgpa_req = re.search(r"([6789]\.[0-9])\s*(?:cgpa|gpa)", combined)
     if cgpa_req:
         min_cgpa = float(cgpa_req.group(1))
         if cgpa < min_cgpa:

@@ -1,11 +1,12 @@
-"""Local embedding generator using SentenceTransformers with LRU caching and offline fallback.
+"""Local embedding generator using SentenceTransformers with caching and offline fallback.
 
 Operates 100% free and locally on CPU without paid third-party API dependencies.
 """
 
 import hashlib
+from threading import RLock
 import numpy as np
-from typing import Dict, Union, Any, Optional
+from typing import Dict, Any, Iterable
 
 from backend.utils.config import settings
 from backend.utils.logger import get_logger
@@ -14,6 +15,8 @@ logger = get_logger("ai_embedder")
 
 _model = None
 _model_failed = False
+_embedding_lock = RLock()
+_batch_size = 32
 
 # In-memory caches for fast sub-millisecond retrieval
 _opportunity_cache: Dict[str, np.ndarray] = {}
@@ -23,10 +26,11 @@ _student_cache: Dict[str, np.ndarray] = {}
 def get_model():
     """Lazy-load the SentenceTransformer model with graceful offline handling."""
     global _model, _model_failed
-    if _model_failed:
-        return None
-
-    if _model is None:
+    if _model is not None or _model_failed:
+        return _model
+    with _embedding_lock:
+        if _model is not None or _model_failed:
+            return _model
         try:
             from sentence_transformers import SentenceTransformer
             logger.info(f"Loading SentenceTransformer model '{settings.EMBEDDING_MODEL}'...")
@@ -39,7 +43,7 @@ def get_model():
             )
             _model_failed = True
             return None
-    return _model
+        return _model
 
 
 def _fallback_pseudo_embedding(text: str, dim: int = 384) -> np.ndarray:
@@ -91,8 +95,7 @@ def embed_student(student: Any) -> np.ndarray:
     return vec
 
 
-def embed_opportunity(opportunity: Any) -> np.ndarray:
-    """Generate or retrieve cached dense embedding for an opportunity."""
+def _opportunity_cache_entry(opportunity: Any) -> tuple[str, str]:
     from backend.ai.job_representation import get_job_representation
     text = get_job_representation(opportunity)
 
@@ -101,12 +104,48 @@ def embed_opportunity(opportunity: Any) -> np.ndarray:
     text_hash = hashlib.sha256(text.encode("utf-8")).hexdigest()
     cache_key = f"{opp_id}:{text_hash}" if opp_id else text_hash
 
-    if cache_key in _opportunity_cache:
+    return cache_key, text
+
+
+def embed_opportunity(opportunity: Any) -> np.ndarray:
+    """Generate or retrieve cached dense embedding for an opportunity."""
+    cache_key, text = _opportunity_cache_entry(opportunity)
+    cached = _opportunity_cache.get(cache_key)
+    if cached is not None:
+        return cached
+
+    with _embedding_lock:
+        if cache_key not in _opportunity_cache:
+            _opportunity_cache[cache_key] = get_embedding(text)
         return _opportunity_cache[cache_key]
 
-    vec = get_embedding(text)
-    _opportunity_cache[cache_key] = vec
-    return vec
+
+def warm_opportunity_embeddings(opportunities: Iterable[Any]) -> None:
+    """Fill shared cache misses in batches before ranking a catalog."""
+    entries = dict(_opportunity_cache_entry(opportunity) for opportunity in opportunities)
+    if all(key in _opportunity_cache for key in entries):
+        return
+
+    with _embedding_lock:
+        missing = [(key, text) for key, text in entries.items() if key not in _opportunity_cache]
+        if not missing:
+            return
+        model = get_model()
+        if model is None:
+            _opportunity_cache.update((key, _fallback_pseudo_embedding(text)) for key, text in missing)
+            return
+
+        # Keep similarly sized inputs together to reduce padding during inference.
+        missing.sort(key=lambda entry: len(entry[1]))
+        for start in range(0, len(missing), _batch_size):
+            keys, texts = zip(*missing[start:start + _batch_size])
+            try:
+                embeddings = model.encode(list(texts), batch_size=_batch_size, show_progress_bar=False)
+            except Exception as error:
+                logger.warning("Batched embedding failed (%s), retrying with individual inputs.", error)
+                embeddings = [get_embedding(text) for text in texts]
+            _opportunity_cache.update((key, np.asarray(vector, dtype=np.float32))
+                                      for key, vector in zip(keys, embeddings))
 
 
 def calculate_similarity(student_embedding: np.ndarray, job_embedding: np.ndarray) -> float:
@@ -130,6 +169,6 @@ def calculate_similarity(student_embedding: np.ndarray, job_embedding: np.ndarra
 
 def clear_embedding_caches():
     """Clear in-memory caches when resetting datasets."""
-    global _opportunity_cache, _student_cache
-    _opportunity_cache.clear()
-    _student_cache.clear()
+    with _embedding_lock:
+        _opportunity_cache.clear()
+        _student_cache.clear()

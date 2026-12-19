@@ -5,6 +5,7 @@ from backend.models.opportunity import Opportunity
 from backend.models.student import Student
 from backend.services.opportunity_service import get_all_opportunities
 from backend.services.student_service import get_current_student
+from backend.ai.embedder import warm_opportunity_embeddings
 from backend.ai.scorer import score_job, calculate_match_details
 from backend.ai.skill_gap import find_skill_gaps, compute_detailed_skill_gap
 from backend.ai.outreach import generate_outreach
@@ -33,8 +34,7 @@ def get_recommendations(
     # Strict fail-closed: student recommendations MUST ONLY include VERIFIED, active opportunities
     opportunities = get_all_opportunities(status="active", verified_only=True)
 
-    recommendations: List[Dict[str, Any]] = []
-
+    candidates: List[Opportunity] = []
     for opp in opportunities:
         if (opp.verification_status or "").upper() != "VERIFIED" or opp.status not in ("active", "open"):
             continue
@@ -48,6 +48,11 @@ def get_recommendations(
         if skill and not any(skill.lower() in s.lower() for s in opp.skills):
             continue
 
+        candidates.append(opp)
+
+    warm_opportunity_embeddings(candidates)
+    recommendations: List[Dict[str, Any]] = []
+    for opp in candidates:
         details = calculate_match_details(opp, student=student)
         score = details["match_score"]
 

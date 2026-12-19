@@ -40,6 +40,10 @@ const state = {
 // ==========================================================================
 
 document.addEventListener('DOMContentLoaded', async () => {
+  const path = window.location.pathname.replace(/\/+$/, '').toLowerCase();
+  const latestFeed = (!path || path === '/dashboard') && !window.location.hash
+    ? loadHomeLatest()
+    : null;
   initializePasswordRecovery();
   localStorage.removeItem('internpilot_token');
   localStorage.removeItem('internpilot_user');
@@ -52,7 +56,6 @@ document.addEventListener('DOMContentLoaded', async () => {
   updateUserInterface();
 
   // Check URL pathname or query parameters for navigation/redirects
-  const path = window.location.pathname.replace(/\/+$/, '').toLowerCase();
   const urlParams = new URLSearchParams(window.location.search);
   const redirectTarget = urlParams.get('redirect') || (path === '/admin' ? '/admin' : null);
   const authPrompt = urlParams.get('auth') || (path === '/login' ? 'login' : path === '/register' ? 'register' : null);
@@ -77,8 +80,6 @@ document.addEventListener('DOMContentLoaded', async () => {
     switchTab('applications');
   } else if (path === '/profile') {
     switchTab('profile');
-  } else if (path === '/dashboard') {
-    switchTab('home');
   } else if (path === '/onboarding' || window.location.hash === '#onboarding') {
     startOnboardingWizard();
   }
@@ -98,9 +99,9 @@ document.addEventListener('DOMContentLoaded', async () => {
     }
   }
 
-  await loadSavedIds();
+  loadSavedIds();
   startLiveFeedWatcher();
-  if (state.activeTab === 'home') await loadHomeFeeds();
+  if (state.activeTab === 'home') await loadHomeFeeds(latestFeed || loadHomeLatest());
 });
 
 // ==========================================================================
@@ -663,46 +664,53 @@ function quickFilterHome(filterType) {
   switchTab('jobs');
 }
 
-async function loadHomeFeeds() {
+async function loadHomeLatest() {
+  const container = document.getElementById('home-latest-list');
+  if (!container) return;
+  try {
+    const res = await fetch('/api/opportunities?limit=4&sort_by=newest&verified_only=true');
+    if (res.ok) {
+      const items = await res.json();
+      renderOpportunityCards(container, Array.isArray(items) ? items : (items.items || []));
+    }
+  } catch (error) {
+    console.warn('Error loading latest verified:', error);
+  }
+}
+
+async function loadHomeFeeds(latestFeed = loadHomeLatest()) {
   const user = state.user;
   const recContainer = document.getElementById('home-rec-list');
-  const latestContainer = document.getElementById('home-latest-list');
-
-  // Start the public feed independently of personalized scoring.
-  const latestFeed = latestContainer && fetch('/api/opportunities?limit=4&sort_by=newest')
-    .then(async res => {
-      if (res.ok) {
-        const items = await res.json();
-        renderOpportunityCards(latestContainer, Array.isArray(items) ? items : (items.items || []));
-      }
-    })
-    .catch(error => console.warn('Error loading latest verified:', error));
-
   // Load 3 top recommendations
   if (recContainer && state.user) {
+    if (!recContainer.hasChildNodes()) {
+      recContainer.innerHTML = '<div class="loading-state" role="status">Finding your recommendations…</div>';
+    }
     try {
       const res = await fetchWithAuth('/api/matching/recommendations?min_score=30&limit=3');
-      if (res.ok) {
-        const recs = await res.json();
-        const mapped = (Array.isArray(recs) ? recs : []).slice(0, 3).map(r => ({
-          id: r.opportunity_id || r.id,
-          title: r.title,
-          company: r.company,
-          location: r.location,
-          opportunity_type: r.opportunity_type,
-          experience: r.experience,
-          stipend: r.stipend,
-          salary: r.salary,
-          skills: r.matched_skills || [],
-          apply_url: r.apply_url,
-          verification_status: r.verification_status || 'VERIFIED',
-          deadline: r.deadline,
-          match_score: r.match_score
-        }));
-        if (state.user === user) renderOpportunityCards(recContainer, mapped, true);
-      }
+      if (!res.ok) throw new Error('Recommendations request failed');
+      const recs = await res.json();
+      const mapped = (Array.isArray(recs) ? recs : []).slice(0, 3).map(r => ({
+        id: r.opportunity_id || r.id,
+        title: r.title,
+        company: r.company,
+        location: r.location,
+        opportunity_type: r.opportunity_type,
+        experience: r.experience,
+        stipend: r.stipend,
+        salary: r.salary,
+        skills: r.matched_skills || [],
+        apply_url: r.apply_url,
+        verification_status: r.verification_status || 'VERIFIED',
+        deadline: r.deadline,
+        match_score: r.match_score
+      }));
+      if (state.user === user) renderOpportunityCards(recContainer, mapped, true);
     } catch (e) {
       console.warn('Error loading home recs:', e);
+      if (state.user === user) {
+        recContainer.innerHTML = '<div class="loading-state">Recommendations are temporarily unavailable.</div>';
+      }
     }
   }
 
@@ -940,7 +948,7 @@ function renderOpportunityCards(container, items, showMatchScore = false) {
     return `
       <article class="opp-card listing-row">
         <div class="listing-company-mark" aria-hidden="true">
-          ${opp.company_logo ? `<img src="${escapeHtml(opp.company_logo)}" alt="" class="opp-logo-thumb" loading="lazy" onerror="this.hidden=true; this.nextElementSibling.hidden=false;">` : ''}
+          ${opp.company_logo ? `<img src="${escapeHtml(opp.company_logo)}" alt="" class="opp-logo-thumb" loading="lazy" decoding="async" onerror="this.hidden=true; this.nextElementSibling.hidden=false;">` : ''}
           <span class="opp-logo-fallback" ${opp.company_logo ? 'hidden' : ''}>${escapeHtml(initials)}</span>
         </div>
         <div class="listing-content">

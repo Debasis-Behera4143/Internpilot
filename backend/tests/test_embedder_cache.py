@@ -5,11 +5,37 @@ from backend.ai.embedder import (
     embed_student,
     embed_opportunity,
     calculate_similarity,
+    warm_opportunity_embeddings,
     _fallback_pseudo_embedding,
     clear_embedding_caches
 )
 from backend.models.student import Student
 from backend.models.opportunity import Opportunity
+
+
+def test_batch_warming_populates_single_embedding_cache(monkeypatch):
+    batches = []
+
+    class Model:
+        def encode(self, texts, **kwargs):
+            assert isinstance(texts, list)
+            batches.append(texts)
+            return np.array([np.full(384, index) for index, _ in enumerate(texts)])
+
+    monkeypatch.setattr("backend.ai.embedder.get_model", Model)
+    jobs = [
+        Opportunity(id=f"batch-{index}", title=f"Engineer {index}", apply_url="https://example.com")
+        for index in range(35)
+    ]
+    clear_embedding_caches()
+    try:
+        warm_opportunity_embeddings(jobs)
+        warm_opportunity_embeddings(jobs)
+        assert [len(batch) for batch in batches] == [32, 3]
+        assert embed_opportunity(jobs[1]).dtype == np.float32
+        assert np.all(embed_opportunity(jobs[33]) == 1)
+    finally:
+        clear_embedding_caches()
 
 
 def test_embedding_caching():
@@ -30,6 +56,10 @@ def test_embedding_caching():
     assert vec1.shape == (384,)
     # Verify cached instance is identical
     assert vec1 is vec2
+
+    clear_embedding_caches()
+    warm_opportunity_embeddings([opp])
+    np.testing.assert_allclose(embed_opportunity(opp), vec1, rtol=1e-4, atol=1e-6)
 
 
 def test_calculate_similarity_bounds():
