@@ -1121,6 +1121,14 @@ body {
   gap: 0.35rem;
 }
 
+.form-group[hidden] {
+  display: none;
+}
+
+#auth-name-group {
+  margin-bottom: 1rem;
+}
+
 .form-label {
   font-size: 0.8125rem;
   font-weight: 600;

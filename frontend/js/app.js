@@ -3748,11 +3748,10 @@ async function handleAuthSubmit(event) {
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(registering ? { email, name, password, confirm_password: confirmation } : { email, password })
     });
-    const data = await response.json();
-    if (!response.ok) throw new Error(authErrorMessage(data, 'Sign-in failed.'));
+    const data = await safeApiResponse(response);
     await finishSignIn(data);
   } catch (error) {
-    showAuthError(error.message);
+    showAuthError(error.message || 'Sign-in failed.');
   } finally {
     submit.disabled = false;
     submit.textContent = originalLabel;
@@ -3865,11 +3864,10 @@ async function handleGoogleSignIn({ credential }) {
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ credential })
     });
-    const data = await response.json();
-    if (!response.ok) throw new Error(authErrorMessage(data, 'Google sign-in failed.'));
+    const data = await safeApiResponse(response);
     await finishSignIn(data);
   } catch (error) {
-    showAuthError(error.message);
+    showAuthError(error.message || 'Google sign-in failed.');
   }
 }
 
