@@ -823,6 +823,7 @@ def _db_to_opportunity(opp: OpportunityDB) -> Opportunity:
         verification_notes=opp.verification_notes,
         trust_level=opp.trust_level or "UNVERIFIED_EXTERNAL",
         source_id=opp.source_id,
+        verification_checks=getattr(opp, "verification_checks", None) or "{}",
         approval_status=getattr(opp, "approval_status", None) or ("approved" if getattr(opp, "verification_status", "") == "VERIFIED" else "pending"),
         confidence_score=getattr(opp, "confidence_score", 1.0) or 1.0,
         company_confidence=opp.company_confidence if opp.company_confidence is not None else 1.0,
@@ -832,5 +833,6 @@ def _db_to_opportunity(opp: OpportunityDB) -> Opportunity:
         rejection_reason=getattr(opp, "rejection_reason", None),
         source_name=getattr(opp, "source_name", None),
         source_message_id=getattr(opp, "source_message_id", None),
-        company_url=getattr(opp, "company_url", None)
+        company_url=getattr(opp, "company_url", None),
+        company_logo=getattr(opp, "company_logo", None)
     )

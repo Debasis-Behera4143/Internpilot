@@ -2,6 +2,7 @@
 Ensures existing JSON files (jobs.json, profile.json, applications.json) are never broken.
 """
 
+import os
 import json
 import hashlib
 from datetime import date
@@ -150,43 +151,48 @@ def sync_db_to_json():
     """Dumps DB state back to JSON files to preserve complete file-level compatibility."""
     session = SessionLocal()
     try:
-        # Dump jobs
-        db_jobs = session.query(OpportunityDB).all()
-        jobs_list = []
-        for j in db_jobs:
-            jobs_list.append({
-                "id": j.id,
-                "title": j.title,
-                "company": j.company,
-                "description": j.description,
-                "type": j.opportunity_type,
-                "opportunity_type": j.opportunity_type,
-                "skills": json.loads(j.skills or "[]"),
-                "location": j.location,
-                "remote": j.remote,
-                "stipend": j.stipend,
-                "salary": j.salary,
-                "experience": j.experience,
-                "eligibility": j.eligibility,
-                "deadline": j.deadline,
-                "source": j.source,
-                "source_name": j.source_name,
-                "source_id": j.source_id,
-                "source_url": j.source_url,
-                "link": j.apply_url,
-                "apply_url": j.apply_url,
-                "application_url": j.application_url or j.apply_url,
-                "posted_date": j.posted_date,
-                "collected_date": j.collected_date,
-                "status": j.status,
-                "verification_status": j.verification_status or "UNVERIFIED",
-                "approval_status": j.approval_status,
-                "company_logo": j.company_logo,
-                "verification_method": j.verification_method,
-                "trust_level": j.trust_level or "UNVERIFIED_EXTERNAL"
-            })
-        with open(settings.JOBS_PATH, "w", encoding="utf-8") as f:
-            json.dump(jobs_list, f, indent=4)
+        # Stream DB jobs in small batches as compact JSON to avoid doubling RAM usage.
+        tmp_jobs_path = settings.JOBS_PATH.with_suffix(".json.tmp")
+        with open(tmp_jobs_path, "w", encoding="utf-8") as f:
+            f.write("[")
+            first = True
+            for j in session.query(OpportunityDB).yield_per(200):
+                if not first:
+                    f.write(",")
+                first = False
+                json.dump({
+                    "id": j.id,
+                    "title": j.title,
+                    "company": j.company,
+                    "description": j.description,
+                    "type": j.opportunity_type,
+                    "opportunity_type": j.opportunity_type,
+                    "skills": json.loads(j.skills or "[]"),
+                    "location": j.location,
+                    "remote": j.remote,
+                    "stipend": j.stipend,
+                    "salary": j.salary,
+                    "experience": j.experience,
+                    "eligibility": j.eligibility,
+                    "deadline": j.deadline,
+                    "source": j.source,
+                    "source_name": j.source_name,
+                    "source_id": j.source_id,
+                    "source_url": j.source_url,
+                    "link": j.apply_url,
+                    "apply_url": j.apply_url,
+                    "application_url": j.application_url or j.apply_url,
+                    "posted_date": j.posted_date,
+                    "collected_date": j.collected_date,
+                    "status": j.status,
+                    "verification_status": j.verification_status or "UNVERIFIED",
+                    "approval_status": j.approval_status,
+                    "company_logo": j.company_logo,
+                    "verification_method": j.verification_method,
+                    "trust_level": j.trust_level or "UNVERIFIED_EXTERNAL"
+                }, f, separators=(",", ":"))
+            f.write("]")
+        os.replace(tmp_jobs_path, settings.JOBS_PATH)
 
         # Keep the legacy demo export isolated from private tracker records.
         db_apps = session.query(ApplicationDB).filter_by(student_id="default_student").all()

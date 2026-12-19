@@ -3114,12 +3114,30 @@ let ingestionRequestPending = false;
 
 async function waitForIngestion(runId) {
   const deadline = Date.now() + 5 * 60 * 1000;
+  let transientErrors = 0;
   while (Date.now() < deadline) {
-    const response = await fetchWithAuth('/api/opportunities/sync/admin-status', {
-      cache: 'no-store',
-      signal: AbortSignal.timeout(10000)
-    });
-    const status = await safeApiResponse(response);
+    let status;
+    try {
+      const response = await fetchWithAuth('/api/opportunities/sync/admin-status', {
+        cache: 'no-store',
+        signal: AbortSignal.timeout(10000)
+      });
+      if ([502, 503, 504].includes(response.status) && transientErrors < 5) {
+        transientErrors += 1;
+        await new Promise(resolve => setTimeout(resolve, 3000));
+        continue;
+      }
+      status = await safeApiResponse(response);
+      transientErrors = 0;
+    } catch (error) {
+      const retryable = error.name === 'TimeoutError' || error.name === 'TypeError';
+      if (retryable && transientErrors < 5) {
+        transientErrors += 1;
+        await new Promise(resolve => setTimeout(resolve, 3000));
+        continue;
+      }
+      throw error;
+    }
     const finished = status.run_history?.find(run => run.run_id === runId);
     if (finished) {
       return {
