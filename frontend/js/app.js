@@ -3002,7 +3002,7 @@ function openIngestionModal() {
             <span style="font-size:1.2rem;">⚡</span>
             <h3 style="margin:0;font-size:1.1rem;font-weight:700;color:var(--text-primary,#0f172a);">Pipeline Execution</h3>
           </div>
-          <button id="ingest-modal-close-btn" style="background:none;border:none;font-size:1.4rem;cursor:pointer;color:var(--text-secondary,#64748b);line-height:1;display:none;" onclick="closeIngestionModal()">&times;</button>
+          <button id="ingest-modal-close-btn" style="background:none;border:none;font-size:1.4rem;cursor:pointer;color:var(--text-secondary,#64748b);line-height:1;" aria-label="Close pipeline status" onclick="closeIngestionModal()">&times;</button>
         </div>
         <div id="ingest-modal-content" style="padding:1.5rem;">
           <!-- Stage indicator & results dynamically rendered -->
@@ -3012,8 +3012,6 @@ function openIngestionModal() {
     document.body.appendChild(modal);
   }
   modal.style.display = 'flex';
-  const closeBtn = document.getElementById('ingest-modal-close-btn');
-  if (closeBtn) closeBtn.style.display = 'none';
   return modal;
 }
 
@@ -3026,7 +3024,7 @@ function renderIngestionStages(activeStep, errorMsg = null, results = null) {
   const container = document.getElementById('ingest-modal-content');
   if (!container) return;
 
-  const steps = ['RUNNING', 'FETCHING', 'PARSING', 'VALIDATING', 'VERIFYING', 'COMPLETE'];
+  const steps = ['RUNNING', 'COMPLETE'];
   const activeIdx = steps.indexOf(activeStep);
 
   let stagesHtml = `
@@ -3069,7 +3067,7 @@ function renderIngestionStages(activeStep, errorMsg = null, results = null) {
   if (errorMsg) {
     stagesHtml += `
       <div style="background:#fef2f2;border:1px solid #fca5a5;border-radius:8px;padding:1rem;color:#b91c1c;">
-        <div style="font-weight:700;margin-bottom:0.25rem;">Ingestion Failed</div>
+        <div style="font-weight:700;margin-bottom:0.25rem;">Sync status</div>
         <div style="font-size:0.875rem;">Reason: <strong>${escapeHtml(errorMsg)}</strong></div>
       </div>
       <div style="margin-top:1.25rem;text-align:right;">
@@ -3104,7 +3102,7 @@ function renderIngestionStages(activeStep, errorMsg = null, results = null) {
     stagesHtml += `
       <div style="display:flex;align-items:center;gap:0.75rem;padding:0.75rem;color:var(--text-secondary,#64748b);font-size:0.875rem;">
         <span style="display:inline-block;width:14px;height:14px;border:2px solid #38bdf8;border-top-color:transparent;border-radius:50%;animation:spin 0.8s linear infinite;"></span>
-        <span>Processing stage: <strong>${activeStep}</strong>...</span>
+        <span role="status">Checking sources. You can close this window and keep working.</span>
       </div>
     `;
   }
@@ -3112,112 +3110,87 @@ function renderIngestionStages(activeStep, errorMsg = null, results = null) {
   container.innerHTML = stagesHtml;
 }
 
-async function triggerIngestionAll() {
-  openIngestionModal();
-  renderIngestionStages('RUNNING');
+let ingestionRequestPending = false;
 
-  const t1 = setTimeout(() => renderIngestionStages('FETCHING'), 300);
-  const t2 = setTimeout(() => renderIngestionStages('PARSING'), 700);
-  const t3 = setTimeout(() => renderIngestionStages('VALIDATING'), 1100);
-  const t4 = setTimeout(() => renderIngestionStages('VERIFYING'), 1500);
-
-  let unauthorized = false;
-  try {
-    const res = await fetchWithAuth('/api/opportunities/refresh', { method: 'POST' });
-    clearTimeout(t1); clearTimeout(t2); clearTimeout(t3); clearTimeout(t4);
-
-    if (res.status === 401) {
-      unauthorized = true;
-      const errMsg = 'Your session expired. Please sign in again.';
-      renderIngestionStages('VERIFYING', errMsg);
-      showToast(errMsg);
-      showAuthModal('login');
-      return;
+async function waitForIngestion(runId) {
+  const deadline = Date.now() + 5 * 60 * 1000;
+  while (Date.now() < deadline) {
+    const response = await fetchWithAuth('/api/opportunities/sync/admin-status', {
+      cache: 'no-store',
+      signal: AbortSignal.timeout(10000)
+    });
+    const status = await safeApiResponse(response);
+    const finished = status.run_history?.find(run => run.run_id === runId);
+    if (finished) {
+      return {
+        status: finished.status,
+        message: finished.error,
+        report: status.run_history[0].run_id === runId ? status.last_run_result : finished
+      };
     }
-
-    const data = await safeApiResponse(res);
-    if (data.status === 'running') {
-      renderIngestionStages('RUNNING');
-      showToast('A source sync is already running.');
-    } else if (['success', 'partial'].includes(data.status)) {
-      const rep = data.report || {};
-      renderIngestionStages('COMPLETE', null, {
-        found: rep.found !== undefined ? rep.found : (rep.collected || 0),
-        parsed: rep.parsed !== undefined ? rep.parsed : (rep.total_parsed || 0),
-        rejected: rep.rejected !== undefined ? rep.rejected : 0,
-        duplicates: rep.duplicates !== undefined ? rep.duplicates : (rep.duplicates_removed || 0),
-        expired: rep.expired !== undefined ? rep.expired : 0,
-        pending: rep.pending !== undefined ? rep.pending : (rep.pending_review || 0),
-        verified: rep.verified !== undefined ? rep.verified : (rep.new_added || 0)
-      });
-      showToast(data.status === 'partial' ? 'Sync finished with source errors.' : 'Source sync complete.');
-    } else {
-      const errMsg = data.detail || data.message || data.error || 'Ingestion failed';
-      renderIngestionStages('VERIFYING', errMsg);
-      showToast('Error: ' + errMsg);
+    if (!status.is_ingesting || status.run_id !== runId) {
+      throw new Error('This run is no longer available. Check Ingestion & Sync for the latest status.');
     }
-  } catch (e) {
-    clearTimeout(t1); clearTimeout(t2); clearTimeout(t3); clearTimeout(t4);
-    renderIngestionStages('VERIFYING', e.message || 'Ingestion failed');
-    showToast('Error: ' + (e.message || 'Ingestion failed'));
-  } finally {
-    if (!unauthorized) {
-      loadAdminSources();
-      loadAdminDashboard();
-      loadAdminSyncStatus();
-    }
+    await new Promise(resolve => setTimeout(resolve, 2000));
   }
+  throw new Error('Stopped checking for updates. The sync may still be running. Check Ingestion & Sync for its status.');
 }
 
-async function triggerIngestionSource(sourceKey) {
+function triggerIngestionAll() {
+  return runIngestionRequest('/api/opportunities/refresh?background=true');
+}
+
+function triggerIngestionSource(sourceKey) {
+  return runIngestionRequest(`/api/admin/sources/${encodeURIComponent(sourceKey)}/ingest`);
+}
+
+async function runIngestionRequest(url) {
   openIngestionModal();
+  if (ingestionRequestPending) return;
+  ingestionRequestPending = true;
   renderIngestionStages('RUNNING');
 
-  const t1 = setTimeout(() => renderIngestionStages('FETCHING'), 300);
-  const t2 = setTimeout(() => renderIngestionStages('PARSING'), 700);
-  const t3 = setTimeout(() => renderIngestionStages('VALIDATING'), 1100);
-  const t4 = setTimeout(() => renderIngestionStages('VERIFYING'), 1500);
-
-  let unauthorized = false;
   try {
-    const res = await fetchWithAuth(`/api/admin/sources/${sourceKey}/ingest`, { method: 'POST' });
-    clearTimeout(t1); clearTimeout(t2); clearTimeout(t3); clearTimeout(t4);
+    const response = await fetchWithAuth(url, {
+      method: 'POST',
+      signal: AbortSignal.timeout(url.includes('background=true') ? 10000 : 120000)
+    });
+    const started = await safeApiResponse(response);
+    const outcome = started.run_id ? await waitForIngestion(started.run_id) : started;
+    if (!['success', 'partial'].includes(outcome.status)) {
+      throw new Error(outcome.message || outcome.error || 'The sync did not complete.');
+    }
 
-    if (res.status === 401) {
-      unauthorized = true;
-      const errMsg = 'Your session expired. Please sign in again.';
-      renderIngestionStages('VERIFYING', errMsg);
-      showToast(errMsg);
+    const report = outcome.report || {};
+    renderIngestionStages('COMPLETE', null, {
+      found: report.found ?? report.collected ?? 0,
+      parsed: report.parsed ?? report.total_parsed ?? 0,
+      rejected: report.rejected ?? 0,
+      duplicates: report.duplicates ?? report.duplicates_removed ?? 0,
+      expired: report.expired ?? 0,
+      pending: report.pending ?? report.pending_review ?? 0,
+      verified: report.verified ?? report.new_added ?? 0
+    });
+    showToast(outcome.status === 'partial' ? 'Sync finished with source errors.' : 'Source sync complete.');
+  } catch (error) {
+    const sessionExpired = !state.user;
+    const message = sessionExpired
+      ? 'Your session expired. Please sign in again.'
+      : error.name === 'TimeoutError'
+        ? 'The server took too long to respond. The sync may still be running.'
+        : error.message || 'Could not check the sync status.';
+    renderIngestionStages('RUNNING', message);
+    showToast(message);
+    if (sessionExpired) {
+      closeIngestionModal();
       showAuthModal('login');
-      return;
     }
-
-    const data = await safeApiResponse(res);
-    if (data.status === 'success') {
-      const rep = data.report || {};
-      renderIngestionStages('COMPLETE', null, {
-        found: rep.found !== undefined ? rep.found : (rep.collected || 0),
-        parsed: rep.parsed !== undefined ? rep.parsed : (rep.total_parsed || 0),
-        rejected: rep.rejected !== undefined ? rep.rejected : 0,
-        duplicates: rep.duplicates !== undefined ? rep.duplicates : (rep.duplicates_removed || 0),
-        expired: rep.expired !== undefined ? rep.expired : 0,
-        pending: rep.pending !== undefined ? rep.pending : (rep.pending_review || 0),
-        verified: rep.verified !== undefined ? rep.verified : (rep.new_added || 0)
-      });
-      showToast(`Ingestion complete! ${rep.verified || rep.new_added || 0} verified.`);
-    } else {
-      const errMsg = data.detail || data.message || data.error || (data.report && data.report.error) || 'Ingestion failed';
-      renderIngestionStages('VERIFYING', errMsg);
-      showToast('Error: ' + errMsg);
-    }
-  } catch (e) {
-    clearTimeout(t1); clearTimeout(t2); clearTimeout(t3); clearTimeout(t4);
-    renderIngestionStages('VERIFYING', e.message || 'Ingestion failed');
-    showToast('Error: ' + (e.message || 'Ingestion failed'));
   } finally {
-    if (!unauthorized) {
-      loadAdminSources();
-      loadAdminDashboard();
+    ingestionRequestPending = false;
+    if (state.user?.role === 'ADMIN') {
+      if (state.adminSection === 'sources') loadAdminSources();
+      else if (state.adminSection === 'dashboard') loadAdminDashboard();
+      else if (state.adminSection === 'sync') loadAdminSyncStatus();
     }
   }
 }

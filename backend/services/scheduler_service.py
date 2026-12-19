@@ -8,6 +8,7 @@ ATS feeds, and configured sources automatically appear on the site.
 import asyncio
 from datetime import datetime, timezone
 from typing import Optional, Dict, Any
+from uuid import uuid4
 from backend.utils.config import settings
 from backend.utils.logger import get_logger
 
@@ -18,18 +19,14 @@ _scheduler_task: Optional[asyncio.Task] = None
 _last_run_time: Optional[str] = None
 _last_run_result: Optional[Dict[str, Any]] = None
 _last_error: Optional[str] = None
-_is_running_ingestion: bool = False
+_ingestion_task: Optional[asyncio.Task] = None
+_run_id: Optional[str] = None
 _run_history: list = []
 
 
-async def _execute_ingestion_job() -> Optional[Dict[str, Any]]:
+async def _execute_ingestion_job(run_id: str) -> Dict[str, Any]:
     """Execute ingestion pipeline in a thread pool without blocking event loop."""
-    global _last_run_time, _last_run_result, _last_error, _is_running_ingestion
-    if _is_running_ingestion:
-        logger.info("Ingestion job already in progress, skipping overlapping run.")
-        return None
-
-    _is_running_ingestion = True
+    global _last_run_time, _last_run_result, _last_error
     _last_error = None
     try:
         from backend.services.ingestion_service import run_ingestion_pipeline
@@ -53,6 +50,7 @@ async def _execute_ingestion_job() -> Optional[Dict[str, Any]]:
         
         # Keep ring buffer of last 20 runs
         _run_history.insert(0, {
+            "run_id": run_id,
             "timestamp": now_iso,
             "status": "partial" if errors else "success",
             "found": found,
@@ -69,16 +67,17 @@ async def _execute_ingestion_job() -> Optional[Dict[str, Any]]:
         _last_error = err_msg
         logger.error(f"[BACKGROUND] Error during background ingestion execution: {e}", exc_info=True)
         now_iso = datetime.now(timezone.utc).isoformat()
+        _last_run_time = now_iso
+        _last_run_result = {"status": "error", "error": err_msg}
         _run_history.insert(0, {
+            "run_id": run_id,
             "timestamp": now_iso,
             "status": "error",
             "error": err_msg
         })
         if len(_run_history) > 20:
             _run_history.pop()
-        return {"status": "error", "error": err_msg}
-    finally:
-        _is_running_ingestion = False
+        return _last_run_result
 
 
 async def _scheduler_loop():
@@ -93,7 +92,7 @@ async def _scheduler_loop():
         try:
             await asyncio.sleep(15)
             logger.info("Running initial startup opportunity ingestion...")
-            await _execute_ingestion_job()
+            await trigger_immediate_ingestion()
         except asyncio.CancelledError:
             logger.info("Background scheduler cancelled during startup delay.")
             return
@@ -108,7 +107,7 @@ async def _scheduler_loop():
         try:
             await asyncio.sleep(interval_seconds)
             logger.info("Periodic interval elapsed; triggering scheduled ingestion...")
-            await _execute_ingestion_job()
+            await trigger_immediate_ingestion()
         except asyncio.CancelledError:
             logger.info("Background scheduler loop gracefully stopped.")
             break
@@ -144,7 +143,8 @@ def get_scheduler_status() -> Dict[str, Any]:
     )
     return {
         "active": is_active,
-        "is_ingesting": _is_running_ingestion,
+        "is_ingesting": _ingestion_task is not None and not _ingestion_task.done(),
+        "run_id": _run_id,
         "interval_minutes": settings.AUTO_INGEST_INTERVAL_MINUTES,
         "last_run_time": _last_run_time,
         "last_error": _last_error,
@@ -153,6 +153,19 @@ def get_scheduler_status() -> Dict[str, Any]:
     }
 
 
-async def trigger_immediate_ingestion() -> Dict[str, Any]:
+def start_ingestion() -> tuple[str, bool]:
+    """Start a run, or return the ID of the run already in progress."""
+    global _run_id, _ingestion_task
+    if _ingestion_task is not None and not _ingestion_task.done():
+        return _run_id, False
+    _run_id = uuid4().hex
+    _ingestion_task = asyncio.create_task(_execute_ingestion_job(_run_id))
+    return _run_id, True
+
+
+async def trigger_immediate_ingestion() -> Optional[Dict[str, Any]]:
     """Trigger an immediate ingestion run on-demand."""
-    return await _execute_ingestion_job()
+    _, started = start_ingestion()
+    if not started:
+        return None
+    return await asyncio.shield(_ingestion_task)

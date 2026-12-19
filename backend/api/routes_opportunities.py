@@ -180,15 +180,19 @@ def get_sync_status(response: Response):
 
 
 @router.get("/sync/admin-status")
-def get_admin_sync_status(admin_user: UserDB = Depends(require_admin)):
+def get_admin_sync_status(response: Response, admin_user: UserDB = Depends(require_admin)):
     from backend.services.scheduler_service import get_scheduler_status
+    response.headers["Cache-Control"] = "no-store"
     return get_scheduler_status()
 
 
 @router.post("/refresh")
-async def refresh_opportunities(admin_user: UserDB = Depends(require_admin)):
+async def refresh_opportunities(background: bool = False, admin_user: UserDB = Depends(require_admin)):
     """Trigger an on-demand refresh of all opportunity sources so newly posted jobs appear immediately."""
-    from backend.services.scheduler_service import trigger_immediate_ingestion
+    from backend.services.scheduler_service import start_ingestion, trigger_immediate_ingestion
+    if background:
+        run_id, started = start_ingestion()
+        return {"status": "started" if started else "running", "run_id": run_id}
     report = await trigger_immediate_ingestion()
     if report is None:
         return {"status": "running", "message": "A source sync is already running."}
