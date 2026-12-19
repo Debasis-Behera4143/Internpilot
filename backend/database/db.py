@@ -1,5 +1,6 @@
 """Database initialization and SQLAlchemy ORM models."""
 
+import hashlib
 import json
 from typing import Optional
 from datetime import datetime, date, timezone
@@ -358,8 +359,9 @@ def _seed_initial_users():
                 db.commit()
             return
 
+        admin_id = f"usr_admin_{hashlib.sha256(admin_email.encode('utf-8')).hexdigest()[:16]}"
         db.add(UserDB(
-            id=f"usr_{uuid.uuid4().hex[:12]}", email=admin_email, password_hash=hash_password(admin_password),
+            id=admin_id, email=admin_email, password_hash=hash_password(admin_password),
             role="ADMIN", is_active=True, auth_provider="local", is_onboarded=True,
         ))
         db.commit()

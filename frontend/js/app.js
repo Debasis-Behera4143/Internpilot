@@ -3083,15 +3083,25 @@ async function triggerIngestionAll() {
   const t3 = setTimeout(() => renderIngestionStages('VALIDATING'), 1100);
   const t4 = setTimeout(() => renderIngestionStages('VERIFYING'), 1500);
 
+  let unauthorized = false;
   try {
     const res = await fetchWithAuth('/api/opportunities/refresh', { method: 'POST' });
     clearTimeout(t1); clearTimeout(t2); clearTimeout(t3); clearTimeout(t4);
 
-    const data = await res.json();
-    if (res.ok && data.status === 'running') {
+    if (res.status === 401) {
+      unauthorized = true;
+      const errMsg = 'Your session expired. Please sign in again.';
+      renderIngestionStages('VERIFYING', errMsg);
+      showToast(errMsg);
+      showAuthModal('login');
+      return;
+    }
+
+    const data = await safeApiResponse(res);
+    if (data.status === 'running') {
       renderIngestionStages('RUNNING');
       showToast('A source sync is already running.');
-    } else if (res.ok && ['success', 'partial'].includes(data.status)) {
+    } else if (['success', 'partial'].includes(data.status)) {
       const rep = data.report || {};
       renderIngestionStages('COMPLETE', null, {
         found: rep.found !== undefined ? rep.found : (rep.collected || 0),
@@ -3110,12 +3120,14 @@ async function triggerIngestionAll() {
     }
   } catch (e) {
     clearTimeout(t1); clearTimeout(t2); clearTimeout(t3); clearTimeout(t4);
-    renderIngestionStages('RUNNING', e.message);
-    showToast('Error: ' + e.message);
+    renderIngestionStages('VERIFYING', e.message || 'Ingestion failed');
+    showToast('Error: ' + (e.message || 'Ingestion failed'));
   } finally {
-    loadAdminSources();
-    loadAdminDashboard();
-    loadAdminSyncStatus();
+    if (!unauthorized) {
+      loadAdminSources();
+      loadAdminDashboard();
+      loadAdminSyncStatus();
+    }
   }
 }
 
@@ -3128,12 +3140,22 @@ async function triggerIngestionSource(sourceKey) {
   const t3 = setTimeout(() => renderIngestionStages('VALIDATING'), 1100);
   const t4 = setTimeout(() => renderIngestionStages('VERIFYING'), 1500);
 
+  let unauthorized = false;
   try {
     const res = await fetchWithAuth(`/api/admin/sources/${sourceKey}/ingest`, { method: 'POST' });
     clearTimeout(t1); clearTimeout(t2); clearTimeout(t3); clearTimeout(t4);
 
-    const data = await res.json();
-    if (res.ok && data.status === 'success') {
+    if (res.status === 401) {
+      unauthorized = true;
+      const errMsg = 'Your session expired. Please sign in again.';
+      renderIngestionStages('VERIFYING', errMsg);
+      showToast(errMsg);
+      showAuthModal('login');
+      return;
+    }
+
+    const data = await safeApiResponse(res);
+    if (data.status === 'success') {
       const rep = data.report || {};
       renderIngestionStages('COMPLETE', null, {
         found: rep.found !== undefined ? rep.found : (rep.collected || 0),
@@ -3146,17 +3168,19 @@ async function triggerIngestionSource(sourceKey) {
       });
       showToast(`Ingestion complete! ${rep.verified || rep.new_added || 0} verified.`);
     } else {
-      const errMsg = data.message || data.error || (data.report && data.report.error) || 'Ingestion failed';
+      const errMsg = data.detail || data.message || data.error || (data.report && data.report.error) || 'Ingestion failed';
       renderIngestionStages('VERIFYING', errMsg);
       showToast('Error: ' + errMsg);
     }
   } catch (e) {
     clearTimeout(t1); clearTimeout(t2); clearTimeout(t3); clearTimeout(t4);
-    renderIngestionStages('RUNNING', e.message);
-    showToast('Error: ' + e.message);
+    renderIngestionStages('VERIFYING', e.message || 'Ingestion failed');
+    showToast('Error: ' + (e.message || 'Ingestion failed'));
   } finally {
-    loadAdminSources();
-    loadAdminDashboard();
+    if (!unauthorized) {
+      loadAdminSources();
+      loadAdminDashboard();
+    }
   }
 }
 
